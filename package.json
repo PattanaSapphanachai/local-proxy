@@ -11,7 +11,8 @@
     "build:electron": "node scripts/build-electron.mjs",
     "app:dev": "npm run build:electron && electron .",
     "dist": "npm version patch --no-git-tag-version && npm run build:electron && electron-builder --mac",
-    "release": "bash scripts/release.sh"
+    "release": "bash scripts/release.sh",
+    "ship": "bash scripts/ship.sh"
   },
   "engines": {
     "node": ">=22.6"
