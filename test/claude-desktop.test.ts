@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startGateway } from "../src/app.ts";
-import { claudeDesktopStatus, CREDENTIAL_TOKEN, defaultEnvironment, PROFILE_NAME, setDeploymentMode, setupClaudeDesktop, type ClaudeDesktopEnvironment } from "../src/claude-desktop.ts";
+import { buildProfile, claudeDesktopStatus, CREDENTIAL_TOKEN, defaultEnvironment, PROFILE_NAME, setDeploymentMode, setupClaudeDesktop, type ClaudeDesktopEnvironment } from "../src/claude-desktop.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const json = async (response: Response): Promise<any> => response.json();
@@ -31,6 +31,13 @@ async function fixture(running = false) {
   const env = defaultEnvironment({ platform: "darwin", dataDir: join(dir, "Claude-3p"), helperPath: join(dir, "Local Proxy", "claude-desktop-credential"), appPaths: [appPath], run: mac.run, displayName: "Test Co" });
   return { dir, env, mac };
 }
+
+test("profile prefers Sonnet 5, falls back to Sonnet 4.6, and never pins Sonnet or Opus 5.5", () => {
+  const profile = (ids: string[]) => buildProfile("http://localhost:8787", "/helper", ids, "Test Co");
+  assert.equal(profile(["claude-sonnet-4-6", "claude-sonnet-5"]).autoModeClassifierModel, "claude-sonnet-5");
+  assert.equal(profile(["claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-4-6"]).autoModeClassifierModel, "claude-sonnet-4-6");
+  assert.equal(profile(["claude-opus-5-5", "claude-sonnet-5-5"]).autoModeClassifierModel, undefined);
+});
 
 test("setup writes the helper, the applied profile, and 3p mode, preserving unrelated keys", async () => {
   const { dir, env, mac } = await fixture(true);
@@ -59,6 +66,7 @@ test("setup writes the helper, the applied profile, and 3p mode, preserving unre
     assert.equal(profile.inferenceCredentialHelper, env.helperPath); assert.equal(profile.modelDiscoveryEnabled, true);
     assert.deepEqual(profile.inferenceModels, [{ name: "claude-test" }]); assert.equal(profile.deploymentDisplayName, "Test Co");
     assert.equal(profile.inferenceGatewayAutoModeServerChecks, false); assert.equal(profile.autoModeClassifierModel, undefined);
+    assert.ok(result.issues.some((issue) => issue.includes("neither Claude Sonnet 5 nor Sonnet 4.6")));
     assert.equal((await stat(join(env.dataDir, "configLibrary", `${entry.id}.json`))).mode & 0o777, 0o600);
     assert.deepEqual(await readJson(join(env.dataDir, "claude_desktop_config.json")), { deploymentMode: "3p", preferences: { keep: true } });
 
@@ -87,10 +95,20 @@ test("status reports a missing app, a stale profile, and an unsupported platform
     await writeFile(profilePath, JSON.stringify(legacy));
     const legacyStatus = await claudeDesktopStatus("http://localhost:8787", env);
     assert.equal(legacyStatus.profileReady, false); assert.ok(legacyStatus.issues.some((issue) => issue.includes("server-side Auto mode checks")));
+    await setupClaudeDesktop("http://localhost:8787", ["claude-sonnet-5-5", "claude-sonnet-4-6"], env, { relaunch: false });
+    const fallback = await readJson(profilePath);
+    assert.equal(fallback.autoModeClassifierModel, "claude-sonnet-4-6");
+    const { autoModeClassifierModel: _classifier, ...unpinned } = fallback;
+    await writeFile(profilePath, JSON.stringify(unpinned));
+    assert.ok((await claudeDesktopStatus("http://localhost:8787", env)).issues.some((issue) => issue.includes("Run setup again to select a supported model")));
     await setupClaudeDesktop("http://localhost:8787", ["claude-test", "claude-sonnet-5"], env, { relaunch: false });
     const fixed = await readJson(profilePath);
     assert.equal(fixed.inferenceGatewayAutoModeServerChecks, false); assert.equal(fixed.autoModeClassifierModel, "claude-sonnet-5");
     assert.equal((await claudeDesktopStatus("http://localhost:8787", env)).profileReady, true);
+    const unavailable = await setupClaudeDesktop("http://localhost:8787", ["claude-opus-5-5"], env, { relaunch: false });
+    assert.equal((await readJson(profilePath)).autoModeClassifierModel, undefined);
+    assert.ok(unavailable.issues.some((issue) => issue.includes("neither Claude Sonnet 5 nor Sonnet 4.6")));
+    assert.equal(unavailable.profileReady, true);
     const other = await claudeDesktopStatus("http://localhost:8787", { ...env, platform: "linux" });
     assert.equal(other.supported, false);
     await assert.rejects(setupClaudeDesktop("http://localhost:8787", [], { ...env, platform: "linux" }), /only available on macOS/);
@@ -101,7 +119,7 @@ test("status reports a missing app, a stale profile, and an unsupported platform
 test("switching deployment mode rewrites only deploymentMode, keeps the profile, and relaunches", async () => {
   const { dir, env, mac } = await fixture();
   try {
-    await setupClaudeDesktop("http://localhost:8787", ["claude-test"], env, { relaunch: false });
+    await setupClaudeDesktop("http://localhost:8787", ["claude-sonnet-4-6"], env, { relaunch: false });
     const configPath = join(env.dataDir, "claude_desktop_config.json");
     await writeFile(configPath, JSON.stringify({ deploymentMode: "3p", preferences: { keep: true } }));
     mac.state.running = true; mac.state.calls.length = 0;

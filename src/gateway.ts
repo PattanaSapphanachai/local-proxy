@@ -119,6 +119,10 @@ export class Gateway {
     const modelMatches = requestedModel === undefined || requestedModel === model.id || requestedModel === model.upstreamModel;
     const mode = forceProviderPassthrough || (protocol === model.providerProtocol && modelMatches && effortMatches && completeIncomingHistory) ? "passthrough" : "converted";
     const builtBody = forceProviderPassthrough ? structuredClone(body) : mode === "passthrough" ? clientAdapter.buildPassthroughRequest(body, model) : targetAdapter.buildUpstreamRequest(parsed, merged, model);
+    // MTEL's Anthropic bridge rejects GPT 6 temperature overrides, including Auto mode's temperature: 0.
+    if (mode === "converted" && model.provider === "mtel" && model.providerProtocol === "anthropic" && modelSeries(model.upstreamModel) === "gpt-6") {
+      delete builtBody.temperature;
+    }
     const metadataKey = `${model.provider}/${model.upstreamModel}`;
     const upstreamBody = this.#metadataRejected.has(metadataKey) ? withoutMetadata(builtBody) : builtBody;
     // Safety nets only, each retried once and said so: an upstream that replays history (Meridian without a

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gateway } from "../src/gateway.ts";
+import { buildProfile } from "../src/claude-desktop.ts";
 import { ModelRegistry } from "../src/models/registry.ts";
 import { InMemorySessionStore } from "../src/sessions/store.ts";
 import { SessionService } from "../src/sessions/service.ts";
@@ -99,6 +100,21 @@ test("request model mismatch converts to the globally selected model without cha
   assert.equal(result.mode, "converted");
   assert.equal(providers.requests[0].protocol, "anthropic"); assert.equal(providers.requests[0].body.model, "claude-upstream");
   assert.equal(routing.get().modelId, "claude");
+});
+
+test("the setup fallback reaches Sonnet 4.6 upstream in force-provider mode on a Claude route", async () => {
+  const ids = ["claude-opus-5-5", "claude-sonnet-4-6"];
+  const { gateway, providers, routing } = setup(ids[0], undefined, ids.map<ModelProfile>((id) => ({
+    id, provider: "mtel", providerProtocol: "anthropic", upstreamModel: id, capabilities
+  })));
+  const profile = buildProfile("http://localhost:8787", "/helper", ids, "Test Co");
+  assert.equal(profile.autoModeClassifierModel, "claude-sonnet-4-6");
+  providers.responses.push(anthropicResponse("ok"));
+  routing.update({ mode: "force-provider" });
+  await gateway.handle("anthropic", { model: profile.autoModeClassifierModel, messages: [{ role: "user", content: "check" }], max_tokens: 32 });
+  assert.equal(providers.requests[0].providerId, "mtel");
+  assert.equal(providers.requests[0].body.model, "claude-sonnet-4-6");
+  assert.equal(routing.get().modelId, "claude-opus-5-5");
 });
 
 test("force-provider forwards a matching model-family prefix without replacing the model", async () => {
@@ -420,16 +436,19 @@ test("force-model on GPT makes GPT the auto-mode classifier, with its stop seque
   assert.equal(bridged.providers.requests[0].body.model, "gpt-anthropic-upstream"); assert.deepEqual(bridged.providers.requests[0].body.stop_sequences, ["</block>"]);
 });
 
-test("force-provider on GPT maps the Sonnet classifier to GPT's balanced tier, never to a Claude model", async () => {
+test("force-provider routes the Sonnet classifier to MTEL GPT 6 without unsupported temperature", async () => {
   const profiles: ModelProfile[] = [
-    { id: "gpt-5.6-sol", provider: "mtel", providerProtocol: "anthropic", upstreamModel: "gpt-5.6-sol", contextLimit: 10000, capabilities },
-    { id: "gpt-5.6-terra", provider: "mtel", providerProtocol: "anthropic", upstreamModel: "gpt-5.6-terra", contextLimit: 10000, capabilities },
-    { id: "claude-sonnet-5", provider: "mtel", providerProtocol: "anthropic", upstreamModel: "claude-sonnet-5", contextLimit: 10000, capabilities }
+    { id: "gpt-6.2-sol", provider: "mtel", providerProtocol: "anthropic", upstreamModel: "gpt-6.2-sol", contextLimit: 10000, capabilities },
+    { id: "gpt-6.1-terra", provider: "mtel", providerProtocol: "anthropic", upstreamModel: "gpt-6.1-terra", contextLimit: 10000, capabilities },
+    { id: "claude-sonnet-4-6", provider: "mtel", providerProtocol: "anthropic", upstreamModel: "claude-sonnet-4-6", contextLimit: 10000, capabilities }
   ];
-  const { gateway, providers, routing } = setup("gpt-5.6-sol", undefined, profiles); providers.responses.push(anthropicResponse("<block>no"));
+  const { gateway, providers, routing } = setup("gpt-6.2-sol", undefined, profiles); providers.responses.push(anthropicResponse("<block>no"));
   routing.update({ mode: "force-provider" });
-  await gateway.handle("anthropic", classifierRequest(), undefined, classifierHeaders);
-  assert.equal(providers.requests.length, 1); assert.equal(providers.requests[0].body.model, "gpt-5.6-terra");
+  await gateway.handle("anthropic", classifierRequest("claude-sonnet-4-6"), undefined, classifierHeaders);
+  assert.equal(providers.requests.length, 1);
+  assert.equal(providers.requests[0].body.model, "gpt-6.1-terra");
+  assert.equal(Object.hasOwn(providers.requests[0].body, "temperature"), false);
+  assert.deepEqual(providers.requests[0].body.stop_sequences, ["</block>"]);
 });
 
 test("a [1m] context tag is dropped before routing, so Claude routes send the plain model ID", async () => {
