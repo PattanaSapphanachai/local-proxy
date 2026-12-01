@@ -4,7 +4,6 @@
   "providers": {
     "mtel": {
       "baseUrl": "https://polycon.mtel.cloud",
-      "discoverModels": true,
       "apiKeyFile": "~/.config/ia-os/secrets/mtel-api-key",
       "protocols": {
         "anthropic": {
@@ -17,24 +16,14 @@
     "chatgpt": { "embedded": "chatgpt" }
   },
   "models": {
-    "claude-main": {
-      "provider": "mtel",
-      "providerProtocol": "anthropic",
-      "upstreamModel": "claude-sonnet-4-5",
-      "contextLimit": 200000,
-      "maxOutputTokens": 8192,
-      "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true },
-      "defaults": { "reasoning": "medium" }
-    },
-    "gpt-main": {
-      "provider": "mtel",
-      "providerProtocol": "anthropic",
-      "upstreamModel": "gpt-5.6-sol",
-      "contextLimit": 400000,
-      "maxOutputTokens": 8192,
-      "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true },
-      "defaults": { "reasoning": "medium" }
-    }
+    "claude-fable-5-2": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "claude-fable-5-2", "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true } },
+    "claude-haiku-5-5": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "claude-haiku-5-5", "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true } },
+    "claude-opus-5-5": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "claude-opus-5-5", "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true } },
+    "claude-sonnet-5-5": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "claude-sonnet-5-5", "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true } },
+    "gpt-6-luna": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "gpt-6-luna", "capabilities": { "tools": true, "vision": false, "reasoning": true, "streaming": true } },
+    "gpt-6.1-terra": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "gpt-6.1-terra", "capabilities": { "tools": true, "vision": false, "reasoning": true, "streaming": true } },
+    "gpt-6.2-astra": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "gpt-6.2-astra", "capabilities": { "tools": true, "vision": false, "reasoning": true, "streaming": true } },
+    "gpt-6.2-sol": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "gpt-6.2-sol", "capabilities": { "tools": true, "vision": false, "reasoning": true, "streaming": true } }
   },
-  "defaultModel": "claude-main"
+  "defaultModel": "claude-sonnet-5-5"
 }

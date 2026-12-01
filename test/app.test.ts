@@ -76,6 +76,19 @@ test("control UI is served from uiDir and cannot escape it", async () => {
   } finally { await gateway.close(); restore(); await rm(dir, { recursive: true }); }
 });
 
+test("an unavailable saved model falls back to default and cannot be selected through routing", async () => {
+  const { dir, options } = await fixture();
+  const stale = { model: "claude-sonnet-4-6", mode: "force-provider" };
+  await writeFile(options.statePath, JSON.stringify(stale));
+  const gateway = await startGateway(options);
+  try {
+    assert.equal((await json(await fetch(`${gateway.url}/routing`))).model, "claude-test");
+    const update = await fetch(`${gateway.url}/routing`, { method: "PUT", body: JSON.stringify(stale) });
+    assert.equal(update.status, 404);
+    assert.equal((await json(await fetch(`${gateway.url}/routing`))).model, "claude-test");
+  } finally { await gateway.close(); await rm(dir, { recursive: true }); }
+});
+
 test("user settings default to empty when the file does not exist", async () => {
   assert.deepEqual(await loadUserSettings("/nonexistent/local-proxy-test/user-settings.json"), { providers: {} });
 });

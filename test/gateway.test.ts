@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Gateway } from "../src/gateway.ts";
-import { buildProfile } from "../src/claude-desktop.ts";
 import { ModelRegistry } from "../src/models/registry.ts";
 import { InMemorySessionStore } from "../src/sessions/store.ts";
 import { SessionService } from "../src/sessions/service.ts";
@@ -102,28 +101,36 @@ test("request model mismatch converts to the globally selected model without cha
   assert.equal(routing.get().modelId, "claude");
 });
 
-test("the setup fallback reaches Sonnet 4.6 upstream in force-provider mode on a Claude route", async () => {
-  const ids = ["claude-opus-5-5", "claude-sonnet-4-6"];
-  const { gateway, providers, routing } = setup(ids[0], undefined, ids.map<ModelProfile>((id) => ({
+test("force-provider maps a legacy Desktop classifier ID to the available Claude Sonnet", async () => {
+  const ids = ["claude-opus-5-5", "claude-sonnet-5-5"];
+  const observations: RouteObservation[] = [];
+  const { gateway, providers, routing } = setup(ids[0], { record: (observation) => observations.push(observation) }, ids.map<ModelProfile>((id) => ({
     id, provider: "mtel", providerProtocol: "anthropic", upstreamModel: id, capabilities
   })));
-  const profile = buildProfile("http://localhost:8787", "/helper", ids, "Test Co");
-  assert.equal(profile.autoModeClassifierModel, "claude-sonnet-4-6");
-  providers.responses.push(anthropicResponse("ok"));
   routing.update({ mode: "force-provider" });
-  await gateway.handle("anthropic", { model: profile.autoModeClassifierModel, messages: [{ role: "user", content: "check" }], max_tokens: 32 });
+  const body = classifierRequest("claude-sonnet-4-6[1m]");
+  providers.responses.push(anthropicResponse("<block>no"));
+  const result = await gateway.handle("anthropic", body, undefined, classifierHeaders);
+  assert.equal(result.mode, "passthrough");
   assert.equal(providers.requests[0].providerId, "mtel");
-  assert.equal(providers.requests[0].body.model, "claude-sonnet-4-6");
+  assert.deepEqual(providers.requests[0].body, { ...body, model: "claude-sonnet-5-5" });
+  assert.equal(observations[0].incomingModel, "claude-sonnet-4-6");
+  assert.equal(observations[0].upstreamModel, "claude-sonnet-5-5");
   assert.equal(routing.get().modelId, "claude-opus-5-5");
 });
 
-test("force-provider forwards a matching model-family prefix without replacing the model", async () => {
-  const { gateway, providers, routing } = setup("claude"); providers.responses.push(anthropicResponse("requested model"));
+test("force-provider forwards a catalogued same-family model and substitutes an unknown one", async () => {
+  const { gateway, providers, routing } = setup("claude");
+  providers.responses.push(anthropicResponse("requested model"), anthropicResponse("fallback"));
   routing.update({ mode: "force-provider" });
-  const result = await gateway.handle("anthropic", { model: "claude-fable-5.1", messages: [{ role: "user", content: "keep my model" }], max_tokens: 100 }, "provider-route");
+  const body = { model: "claude-alt-upstream", messages: [{ role: "user", content: "keep my model" }], max_tokens: 100,
+    tools: [{ name: "mcp__example__test", input_schema: { type: "object" }, defer_loading: true }] };
+  const result = await gateway.handle("anthropic", body);
   assert.equal(result.mode, "passthrough");
   assert.equal(providers.requests[0].protocol, "anthropic");
-  assert.equal(providers.requests[0].body.model, "claude-fable-5.1");
+  assert.deepEqual(providers.requests[0].body, body);
+  await gateway.handle("anthropic", { ...body, model: "claude-missing" });
+  assert.deepEqual(providers.requests[1].body, { ...body, model: "claude-upstream" });
 });
 
 test("force-provider converts a same-protocol request with a different model-family prefix", async () => {
@@ -476,10 +483,12 @@ test("force-provider routes the Sonnet classifier to MTEL GPT 6 without unsuppor
 });
 
 test("a [1m] context tag is dropped before routing, so Claude routes send the plain model ID", async () => {
-  const { gateway, providers, routing } = setup("claude"); providers.responses.push(anthropicResponse("<block>no"));
+  const id = "claude-sonnet-5-5";
+  const { gateway, providers, routing } = setup(id, undefined, [{ id, provider: "mtel", providerProtocol: "anthropic", upstreamModel: id, capabilities }]);
+  providers.responses.push(anthropicResponse("<block>no"));
   routing.update({ mode: "force-provider" });
-  const result = await gateway.handle("anthropic", classifierRequest(), undefined, classifierHeaders);
-  assert.equal(result.mode, "passthrough"); assert.equal(providers.requests[0].body.model, "claude-sonnet-5");
+  const result = await gateway.handle("anthropic", classifierRequest(`${id}[1m]`), undefined, classifierHeaders);
+  assert.equal(result.mode, "passthrough"); assert.equal(providers.requests[0].body.model, id);
   assert.deepEqual(providers.requests[0].body.stop_sequences, ["</block>"]);
 });
 

@@ -215,7 +215,7 @@ export async function startGateway(options: GatewayAppOptions = {}): Promise<Run
       const loginMatch = url.pathname.match(/^\/chatgpt\/login\/([^/]+)$/);
       if (loginMatch && request.method === "GET") return sendJson(response, 200, await chatgptLogin(decodeURIComponent(loginMatch[1])));
       if (loginMatch && request.method === "DELETE") return sendJson(response, 200, await requireChatGPT().cancelLogin(decodeURIComponent(loginMatch[1])));
-      if (request.method === "GET" && url.pathname === "/claude-desktop") return sendJson(response, 200, await claudeDesktopStatus(desktopGatewayUrl(), claudeDesktop));
+      if (request.method === "GET" && url.pathname === "/claude-desktop") return sendJson(response, 200, await claudeDesktopStatus(desktopGatewayUrl(), claudeDesktop, models.list().map((model) => model.id)));
       if (request.method === "POST" && url.pathname === "/claude-desktop/setup") {
         const result = await setupClaudeDesktop(desktopGatewayUrl(), models.list().map((model) => model.id), claudeDesktop);
         logs.push("info", `[claude-desktop] profile "${result.profileName}" → ${result.gatewayUrl}${result.wasRunning ? " · Claude Desktop quit" : ""}${result.relaunched ? " · relaunched" : ""}`);

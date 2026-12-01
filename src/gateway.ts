@@ -101,24 +101,31 @@ export class Gateway {
     const route = this.routing.get();
     const selectedModel = this.models.get(route.modelId);
     const requestedModel = typeof body.model === "string" && body.model ? body.model : undefined;
-    const requestedTier = requestedModel && modelTier(requestedModel);
     const selectedFamily = modelFamily(selectedModel.upstreamModel);
+    const sameFamily = requestedModel !== undefined && modelFamily(requestedModel) === selectedFamily;
+    const requestedTier = requestedModel && modelTier(requestedModel);
     const selectedSeries = modelSeries(selectedModel.upstreamModel);
-    const tierModel = route.mode === "force-provider" && requestedTier && requestedModel && modelFamily(requestedModel) !== selectedFamily
-      ? this.models.list().filter((candidate) => candidate.provider === selectedModel.provider && modelFamily(candidate.upstreamModel) === selectedFamily && modelTier(candidate.upstreamModel) === requestedTier
+    const candidates = route.mode === "force-provider" && requestedModel
+      ? this.models.list().filter((candidate) => candidate.provider === selectedModel.provider && modelFamily(candidate.upstreamModel) === selectedFamily)
+      : [];
+    const exactModel = candidates.find((candidate) => candidate.upstreamModel === requestedModel || candidate.id === requestedModel);
+    const tierModel = !exactModel && requestedTier
+      ? candidates.filter((candidate) => modelTier(candidate.upstreamModel) === requestedTier
           && (requestedTier === "frontier" || modelSeries(candidate.upstreamModel) === selectedSeries))
         .sort((a, b) => b.upstreamModel.localeCompare(a.upstreamModel, undefined, { numeric: true }))[0]
       : undefined;
-    const model = tierModel ?? selectedModel; const targetAdapter = this.adapters.get(model.providerProtocol);
+    const model = exactModel ?? tierModel ?? selectedModel; const targetAdapter = this.adapters.get(model.providerProtocol);
     const incomingEffort = parsed.settings.reasoning;
     const effortMatches = route.reasoningEffort === undefined || incomingEffort === route.reasoningEffort;
-    const forceProviderPassthrough = route.mode === "force-provider" && requestedModel !== undefined && modelFamily(requestedModel) === selectedFamily && protocol === selectedModel.providerProtocol;
+    // A same-family Claude fallback only needs an ID rewrite. Keep native tool definitions and history intact.
+    const forceProviderPassthrough = route.mode === "force-provider" && protocol === model.providerProtocol
+      && (exactModel ? requestedModel === exactModel.upstreamModel : sameFamily && selectedFamily === "claude" && protocol === "anthropic");
     if (!forceProviderPassthrough && route.reasoningEffort !== undefined) parsed.settings.reasoning = route.reasoningEffort;
     this.context.assertFits(merged, model, parsed.settings.maxOutputTokens ?? model.maxOutputTokens ?? 0);
     const completeIncomingHistory = before === "[]" || before === incoming || comparable(merged.messages) === incoming;
     const modelMatches = requestedModel === undefined || requestedModel === model.id || requestedModel === model.upstreamModel;
     const mode = forceProviderPassthrough || (protocol === model.providerProtocol && modelMatches && effortMatches && completeIncomingHistory) ? "passthrough" : "converted";
-    const builtBody = forceProviderPassthrough ? structuredClone(body) : mode === "passthrough" ? clientAdapter.buildPassthroughRequest(body, model) : targetAdapter.buildUpstreamRequest(parsed, merged, model);
+    const builtBody = forceProviderPassthrough ? { ...structuredClone(body), model: model.upstreamModel } : mode === "passthrough" ? clientAdapter.buildPassthroughRequest(body, model) : targetAdapter.buildUpstreamRequest(parsed, merged, model);
     // MTEL's Anthropic bridge rejects GPT 6 temperature overrides, including Auto mode's temperature: 0.
     if (mode === "converted" && model.provider === "mtel" && model.providerProtocol === "anthropic" && modelSeries(model.upstreamModel) === "gpt-6") {
       delete builtBody.temperature;
@@ -142,7 +149,7 @@ export class Gateway {
       }
       return undefined;
     };
-    const observation: RouteObservation = { incomingProtocol: protocol, incomingModel: requestedModel ?? null, selectedModel: model.id, upstreamProvider: model.provider, upstreamModel: forceProviderPassthrough ? requestedModel ?? model.upstreamModel : model.upstreamModel, mode,
+    const observation: RouteObservation = { incomingProtocol: protocol, incomingModel: requestedModel ?? null, selectedModel: model.id, upstreamProvider: model.provider, upstreamModel: model.upstreamModel, mode,
       toolDefinitions: Array.isArray(incomingBody.tools) ? incomingBody.tools.length : 0 };
     try {
       if (!parsed.stream) {

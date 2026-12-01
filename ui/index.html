@@ -124,7 +124,7 @@ label.inline { display:inline-flex; align-items:center; gap:6px; margin:0; font-
   const fmtUptime = (s) => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
   const modeHints = {
     "force-model": "Every request goes to the selected model, whatever model the client asked for.",
-    "force-provider": "Requests keep their capability tier (Opus↔Sol, Sonnet↔Terra, …) within the selected model's provider and generation."
+    "force-provider": "Uses a listed model in the selected provider and family. If the requested model is unavailable, it tries the same capability tier, then the selected model."
   };
   let routing = null, settings = null, routingDirty = false; // dirty: the user changed the routing form but has not applied it yet
 

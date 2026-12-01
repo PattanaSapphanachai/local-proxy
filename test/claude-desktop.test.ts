@@ -32,11 +32,12 @@ async function fixture(running = false) {
   return { dir, env, mac };
 }
 
-test("profile prefers Sonnet 5, falls back to Sonnet 4.6, and never pins Sonnet or Opus 5.5", () => {
+test("profile pins the newest available Sonnet classifier, never Opus", () => {
   const profile = (ids: string[]) => buildProfile("http://localhost:8787", "/helper", ids, "Test Co");
+  assert.equal(profile(["claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5"]).autoModeClassifierModel, "claude-sonnet-5-5");
   assert.equal(profile(["claude-sonnet-4-6", "claude-sonnet-5"]).autoModeClassifierModel, "claude-sonnet-5");
-  assert.equal(profile(["claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-4-6"]).autoModeClassifierModel, "claude-sonnet-4-6");
-  assert.equal(profile(["claude-opus-5-5", "claude-sonnet-5-5"]).autoModeClassifierModel, undefined);
+  assert.equal(profile(["claude-opus-5-5", "claude-sonnet-4-6"]).autoModeClassifierModel, "claude-sonnet-4-6");
+  assert.equal(profile(["claude-opus-5-5"]).autoModeClassifierModel, undefined);
 });
 
 test("setup writes the helper, the applied profile, and 3p mode, preserving unrelated keys", async () => {
@@ -66,7 +67,7 @@ test("setup writes the helper, the applied profile, and 3p mode, preserving unre
     assert.equal(profile.inferenceCredentialHelper, env.helperPath); assert.equal(profile.modelDiscoveryEnabled, true);
     assert.deepEqual(profile.inferenceModels, [{ name: "claude-test" }]); assert.equal(profile.deploymentDisplayName, "Test Co");
     assert.equal(profile.inferenceGatewayAutoModeServerChecks, false); assert.equal(profile.autoModeClassifierModel, undefined);
-    assert.ok(result.issues.some((issue) => issue.includes("neither Claude Sonnet 5 nor Sonnet 4.6")));
+    assert.ok(result.issues.some((issue) => issue.includes("Make Claude Sonnet 5.5, 5, or 4.6 available")));
     assert.equal((await stat(join(env.dataDir, "configLibrary", `${entry.id}.json`))).mode & 0o777, 0o600);
     assert.deepEqual(await readJson(join(env.dataDir, "claude_desktop_config.json")), { deploymentMode: "3p", preferences: { keep: true } });
 
@@ -97,7 +98,7 @@ test("status reports a missing app, a stale profile, and an unsupported platform
     assert.equal(legacyStatus.profileReady, false); assert.ok(legacyStatus.issues.some((issue) => issue.includes("server-side Auto mode checks")));
     await setupClaudeDesktop("http://localhost:8787", ["claude-sonnet-5-5", "claude-sonnet-4-6"], env, { relaunch: false });
     const fallback = await readJson(profilePath);
-    assert.equal(fallback.autoModeClassifierModel, "claude-sonnet-4-6");
+    assert.equal(fallback.autoModeClassifierModel, "claude-sonnet-5-5");
     const { autoModeClassifierModel: _classifier, ...unpinned } = fallback;
     await writeFile(profilePath, JSON.stringify(unpinned));
     assert.ok((await claudeDesktopStatus("http://localhost:8787", env)).issues.some((issue) => issue.includes("Run setup again to select a supported model")));
@@ -105,9 +106,12 @@ test("status reports a missing app, a stale profile, and an unsupported platform
     const fixed = await readJson(profilePath);
     assert.equal(fixed.inferenceGatewayAutoModeServerChecks, false); assert.equal(fixed.autoModeClassifierModel, "claude-sonnet-5");
     assert.equal((await claudeDesktopStatus("http://localhost:8787", env)).profileReady, true);
+    const stalePin = await claudeDesktopStatus("http://localhost:8787", env, ["claude-sonnet-5-5"]);
+    assert.equal(stalePin.profileReady, true);
+    assert.ok(stalePin.issues.some((issue) => issue.includes("classifier is no longer listed by the gateway")));
     const unavailable = await setupClaudeDesktop("http://localhost:8787", ["claude-opus-5-5"], env, { relaunch: false });
     assert.equal((await readJson(profilePath)).autoModeClassifierModel, undefined);
-    assert.ok(unavailable.issues.some((issue) => issue.includes("neither Claude Sonnet 5 nor Sonnet 4.6")));
+    assert.ok(unavailable.issues.some((issue) => issue.includes("Make Claude Sonnet 5.5, 5, or 4.6 available")));
     assert.equal(unavailable.profileReady, true);
     const other = await claudeDesktopStatus("http://localhost:8787", { ...env, platform: "linux" });
     assert.equal(other.supported, false);

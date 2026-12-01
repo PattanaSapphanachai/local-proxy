@@ -11,6 +11,30 @@ const baseConfig = {
   defaultModel: "claude-static"
 };
 
+test("stock configs use exactly the supported MTEL models and do not discover more", async () => {
+  const expected = ["claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5",
+    "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"];
+  const originalFetch = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = async (input) => {
+    urls.push(String(input));
+    return Response.json({ data: [{ id: "gpt-5.6-sol" }] });
+  };
+  try {
+    for (const path of ["electron/gateway.config.json", "gateway.config.example.json"]) {
+      const config = await loadConfig(path, { mtel: { apiKey: "test" } }, () => {}, { chatgpt: async () => "http://127.0.0.1:45678" });
+      assert.equal(config.defaultModel, "claude-sonnet-5-5");
+      for (const models of [config.models, await config.refreshModels()]) {
+        const mtel = models.filter((model) => model.provider === "mtel");
+        assert.deepEqual(mtel.map((model) => model.id).sort(), expected);
+        assert.ok(mtel.every((model) => model.id === model.upstreamModel));
+        assert.ok(models.some((model) => model.id === "codex-gpt-5.6-sol" && model.provider === "chatgpt"));
+      }
+    }
+    assert.deepEqual(urls, Array(4).fill("http://127.0.0.1:45678/v1/models"));
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("startup discovery adds catalog models and preserves static overrides", async () => {
   const directory = await mkdtemp(join(tmpdir(), "gateway-config-"));
   const path = join(directory, "gateway.config.json");

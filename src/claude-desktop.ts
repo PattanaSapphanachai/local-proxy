@@ -70,8 +70,8 @@ export function defaultEnvironment(overrides: Partial<ClaudeDesktopEnvironment> 
 // "switched to its built-in safety check" card. With it off, Claude Code's built-in classifier always runs; its
 // requests go through the gateway like any other and follow the selected route (GPT when GPT is selected).
 export const AUTO_MODE_SERVER_CHECKS_KEY = "inferenceGatewayAutoModeServerChecks";
-export const AUTO_MODE_CLASSIFIER_MODEL = "claude-sonnet-5";
-const AUTO_MODE_CLASSIFIER_MODELS = [AUTO_MODE_CLASSIFIER_MODEL, "claude-sonnet-4-6"] as const;
+export const AUTO_MODE_CLASSIFIER_MODEL = "claude-sonnet-5-5";
+const AUTO_MODE_CLASSIFIER_MODELS = [AUTO_MODE_CLASSIFIER_MODEL, "claude-sonnet-5", "claude-sonnet-4-6"] as const;
 
 export function buildProfile(gatewayUrl: string, helperPath: string, modelIds: string[], displayName: string): JsonObject {
   const classifier = AUTO_MODE_CLASSIFIER_MODELS.find((id) => modelIds.includes(id));
@@ -133,7 +133,7 @@ export async function openClaudeDesktop(env: ClaudeDesktopEnvironment): Promise<
   if (code !== 0) throw new GatewayError("INVALID_REQUEST", `Claude Desktop could not be opened. Install it from ${CLAUDE_DOWNLOAD_URL}.`, 404);
 }
 
-export async function claudeDesktopStatus(gatewayUrl: string, env: ClaudeDesktopEnvironment): Promise<ClaudeDesktopStatus> {
+export async function claudeDesktopStatus(gatewayUrl: string, env: ClaudeDesktopEnvironment, gatewayModelIds?: readonly string[]): Promise<ClaudeDesktopStatus> {
   const base = { profileName: PROFILE_NAME, gatewayUrl, dataDir: env.dataDir, helperPath: env.helperPath, downloadUrl: CLAUDE_DOWNLOAD_URL };
   if (env.platform !== "darwin") return { ...base, supported: false, installed: false, appPath: null, running: false, configured: false, deploymentMode: null, profileReady: false, issues: ["Claude Desktop setup is only available on macOS."] };
   const [appPath, running, config, meta, helperPresent] = await Promise.all([firstExisting(env.appPaths), isRunning(env), readJson(paths(env).config), readJson(paths(env).meta), exists(env.helperPath)]);
@@ -149,11 +149,13 @@ export async function claudeDesktopStatus(gatewayUrl: string, env: ClaudeDesktop
     if (profile.inferenceGatewayBaseUrl !== gatewayUrl) issues.push(`The profile points at ${String(profile.inferenceGatewayBaseUrl ?? "nothing")} instead of ${gatewayUrl}.`);
     if (profile.inferenceCredentialHelper !== env.helperPath) issues.push("The profile uses a different credential helper.");
     if (profile[AUTO_MODE_SERVER_CHECKS_KEY] !== false) issues.push("The profile still asks the gateway for server-side Auto mode checks, which stall GPT sessions. Run setup again.");
-    if (!profile.autoModeClassifierModel) {
-      const modelIds = Array.isArray(profile.inferenceModels) ? profile.inferenceModels.map((model) => model?.name) : [];
+    const modelIds = gatewayModelIds ?? (Array.isArray(profile.inferenceModels) ? profile.inferenceModels.map((model) => model?.name) : []);
+    if (typeof profile.autoModeClassifierModel === "string" && profile.autoModeClassifierModel) {
+      if (!modelIds.includes(profile.autoModeClassifierModel)) classifierWarning = "The pinned Auto mode classifier is no longer listed by the gateway. Run setup again.";
+    } else {
       classifierWarning = AUTO_MODE_CLASSIFIER_MODELS.some((id) => modelIds.includes(id))
         ? "No Auto mode classifier is pinned. Run setup again to select a supported model."
-        : "No Auto mode classifier is pinned. The profile lists neither Claude Sonnet 5 nor Sonnet 4.6. Make one available through the gateway and run setup again.";
+        : "No Auto mode classifier is pinned. Make Claude Sonnet 5.5, 5, or 4.6 available through the gateway and run setup again.";
     }
   }
   if (!helperPresent) issues.push("The credential helper has not been written yet.");

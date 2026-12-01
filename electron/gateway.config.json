@@ -4,7 +4,6 @@
   "providers": {
     "mtel": {
       "baseUrl": "https://polycon.mtel.cloud",
-      "discoverModels": true,
       "protocols": {
         "anthropic": {
           "path": "/v1/messages",
@@ -16,12 +15,14 @@
     "chatgpt": { "embedded": "chatgpt" }
   },
   "models": {
-    "claude-sonnet-4-6": {
-      "provider": "mtel",
-      "providerProtocol": "anthropic",
-      "upstreamModel": "claude-sonnet-4-6",
-      "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true }
-    }
+    "claude-fable-5-2": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "claude-fable-5-2", "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true } },
+    "claude-haiku-5-5": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "claude-haiku-5-5", "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true } },
+    "claude-opus-5-5": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "claude-opus-5-5", "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true } },
+    "claude-sonnet-5-5": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "claude-sonnet-5-5", "capabilities": { "tools": true, "vision": true, "reasoning": true, "streaming": true } },
+    "gpt-6-luna": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "gpt-6-luna", "capabilities": { "tools": true, "vision": false, "reasoning": true, "streaming": true } },
+    "gpt-6.1-terra": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "gpt-6.1-terra", "capabilities": { "tools": true, "vision": false, "reasoning": true, "streaming": true } },
+    "gpt-6.2-astra": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "gpt-6.2-astra", "capabilities": { "tools": true, "vision": false, "reasoning": true, "streaming": true } },
+    "gpt-6.2-sol": { "provider": "mtel", "providerProtocol": "anthropic", "upstreamModel": "gpt-6.2-sol", "capabilities": { "tools": true, "vision": false, "reasoning": true, "streaming": true } }
   },
-  "defaultModel": "claude-sonnet-4-6"
+  "defaultModel": "claude-sonnet-5-5"
 }
