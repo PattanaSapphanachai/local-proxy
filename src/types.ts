@@ -91,5 +91,7 @@ export interface RouteObservation {
   incomingProtocol: Protocol; incomingModel: string | null; selectedModel: string;
   upstreamProvider: string; upstreamModel: string; mode: "passthrough" | "converted";
   latencyMs?: number; timeToFirstTokenMs?: number; inputTokens?: number; outputTokens?: number;
+  /** Number of entries in the client's tools array, including deferred definitions. */
+  toolDefinitions: number;
   toolCalls?: number; compacted?: boolean; error?: string;
 }

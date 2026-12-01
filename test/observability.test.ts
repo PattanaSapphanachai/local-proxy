@@ -6,7 +6,7 @@ import type { RouteObservation } from "../src/types.ts";
 const observation: RouteObservation = {
   incomingProtocol: "anthropic", incomingModel: "claude-opus-5-5", selectedModel: "gpt-5.6-sol",
   upstreamProvider: "mtel", upstreamModel: "gpt-5.6-sol", mode: "converted", latencyMs: 17658.845709,
-  timeToFirstTokenMs: 16305.871959, inputTokens: 0, outputTokens: 327, toolCalls: 1
+  timeToFirstTokenMs: 16305.871959, inputTokens: 0, outputTokens: 327, toolDefinitions: 257, toolCalls: 1
 };
 
 function capture(level: "silent" | "info" | "debug"): string[] {
@@ -19,7 +19,7 @@ function capture(level: "silent" | "info" | "debug"): string[] {
 test("info request logs are compact and rounded", () => {
   assert.deepEqual(JSON.parse(capture("info")[0]), {
     event: "request", route: "claude-opus-5-5→gpt-5.6-sol", mode: "converted",
-    ms: 17659, ttftMs: 16306, tokens: "0/327", tools: 1
+    ms: 17659, ttftMs: 16306, tokens: "0/327", toolDefinitions: 257, tools: 1
   });
 });
 

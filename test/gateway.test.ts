@@ -208,6 +208,30 @@ test("request observation keeps an explicit null when the incoming model is omit
   await gateway.handle("anthropic", { messages: [{ role: "user", content: "hello" }], max_tokens: 100 });
 
   assert.equal(observations[0].incomingModel, null);
+  assert.equal(observations[0].toolDefinitions, 0);
+});
+
+test("request observations count tool definitions even when the upstream rejects a stream", async () => {
+  const observations: RouteObservation[] = [];
+  const { gateway, providers } = setup("claude", { record: (observation) => observations.push(observation) });
+  providers.streamFactory = async function* () {
+    throw new GatewayError("INVALID_REQUEST", "Upstream 400: too many tools", 400);
+  };
+  const tools = Array.from({ length: 257 }, (_, index) => ({
+    name: `private_tool_${index}`, input_schema: { type: "object" }, defer_loading: index > 0
+  }));
+  const result = await gateway.handle("anthropic", {
+    model: "claude", messages: [{ role: "user", content: "check" }], tools, stream: true, max_tokens: 20
+  });
+  assert.ok(result.stream);
+  const frames: string[] = [];
+  for await (const frame of result.events) frames.push(frame);
+  assert.match(frames.join(""), /too many tools/);
+  assert.equal(observations.length, 1);
+  assert.equal(observations[0].error, "INVALID_REQUEST");
+  assert.equal(observations[0].toolDefinitions, 257);
+  assert.equal(observations[0].toolCalls, undefined);
+  assert.doesNotMatch(JSON.stringify(observations[0]), /private_tool_|input_schema/);
 });
 
 test("global effort overrides request effort for the globally selected model", async () => {

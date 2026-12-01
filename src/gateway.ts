@@ -142,7 +142,8 @@ export class Gateway {
       }
       return undefined;
     };
-    const observation: RouteObservation = { incomingProtocol: protocol, incomingModel: requestedModel ?? null, selectedModel: model.id, upstreamProvider: model.provider, upstreamModel: forceProviderPassthrough ? requestedModel ?? model.upstreamModel : model.upstreamModel, mode };
+    const observation: RouteObservation = { incomingProtocol: protocol, incomingModel: requestedModel ?? null, selectedModel: model.id, upstreamProvider: model.provider, upstreamModel: forceProviderPassthrough ? requestedModel ?? model.upstreamModel : model.upstreamModel, mode,
+      toolDefinitions: Array.isArray(incomingBody.tools) ? incomingBody.tools.length : 0 };
     try {
       if (!parsed.stream) {
         const complete = (body: Record<string, unknown>) => this.providers.complete({ providerId: model.provider, protocol: model.providerProtocol, body, stream: false, headers: clientHeaders });
