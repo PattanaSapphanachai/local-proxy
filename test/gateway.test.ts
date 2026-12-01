@@ -186,6 +186,50 @@ test("force-provider preserves the requested capability tier across model famili
   assert.equal(fallback.providers.requests[0].body.model, "gpt-anthropic-upstream");
 });
 
+const imageBlock = { type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } };
+const openAIImageBlock = { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } };
+
+test("MTEL GPT image rejection explains how to keep using GPT without changing the route", async () => {
+  const { gateway, providers } = setup("gpt-anthropic");
+  const error = new GatewayError("INVALID_REQUEST", "Upstream 400: unsupported content block type", 400);
+  const messages = [{ role: "user", content: [imageBlock] }];
+  providers.complete = async (request) => { providers.requests.push(request); throw error; };
+  await assert.rejects(gateway.handle("anthropic", { messages }), /MTEL GPT rejected a request containing images.*codex-/);
+  assert.equal(providers.requests.length, 1);
+  assert.deepEqual(providers.requests[0].body.messages, messages);
+  await assert.rejects(gateway.handle("anthropic", { messages: [{ role: "user", content: "Text only" }] }), (caught) => caught === error);
+  providers.streamFactory = async function* () { throw error; };
+  const result = await gateway.handle("anthropic", { messages, stream: true });
+  assert.equal(result.stream, true);
+  if (result.stream) {
+    const frames: string[] = [];
+    for await (const frame of result.events) frames.push(frame);
+    assert.match(frames.join(""), /MTEL GPT rejected a request containing images.*codex-/);
+  }
+});
+
+test("native OpenAI GPT routes keep image input on the selected model", async () => {
+  const { gateway, providers } = setup("gpt"); providers.responses.push(openaiResponse("image"));
+  await gateway.handle("anthropic", { messages: [{ role: "user", content: [imageBlock] }] });
+  assert.equal(providers.requests[0].body.model, "gpt-upstream");
+  assert.deepEqual(providers.requests[0].body.messages, [{ role: "user", content: [openAIImageBlock] }]);
+});
+
+test("Anthropic tool-result images reach GPT as image input after tool outputs", async () => {
+  const { gateway, providers } = setup("gpt"); providers.responses.push(openaiResponse("image"));
+  await gateway.handle("anthropic", { messages: [
+    { role: "assistant", content: [{ type: "tool_use", id: "one", name: "read", input: {} }, { type: "tool_use", id: "two", name: "read", input: {} }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "one", content: [{ type: "text", text: "Screenshot" }, imageBlock] },
+      { type: "tool_result", tool_use_id: "two", content: "Unchanged" }, { type: "text", text: "Describe the screenshot." }] },
+  ] });
+  assert.equal(providers.requests[0].body.model, "gpt-upstream");
+  assert.deepEqual((providers.requests[0].body.messages as unknown[]).slice(1), [
+    { role: "tool", tool_call_id: "one", content: "Screenshot" },
+    { role: "tool", tool_call_id: "two", content: "Unchanged" },
+    { role: "user", content: [{ type: "text", text: "Describe the screenshot." }, openAIImageBlock] },
+  ]);
+});
+
 test("force-provider converts a request without the selected model-family prefix", async () => {
   const { gateway, providers, routing } = setup("claude"); providers.responses.push(anthropicResponse("selected claude"));
   routing.update({ mode: "force-provider" });

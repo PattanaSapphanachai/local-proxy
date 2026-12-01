@@ -24,6 +24,8 @@ const CONTEXT_TAG = /\[\d+m\]$/i;
 const withoutContextTag = (body: Record<string, unknown>): Record<string, unknown> =>
   typeof body.model === "string" && CONTEXT_TAG.test(body.model) ? { ...body, model: body.model.replace(CONTEXT_TAG, "") } : body;
 const modelFamily = (model: string): string => model.split("-", 1)[0].toLowerCase();
+const hasImages = (messages: CanonicalMessage[]): boolean => messages.some(({ content }) => content.some((block) =>
+  block.type === "image" || (block.type === "tool_result" && Array.isArray(block.content) && block.content.some((part) => part?.type === "image"))));
 type ModelTier = "frontier" | "flagship" | "balanced" | "efficient";
 const modelTier = (model: string): ModelTier | undefined => {
   const id = model.toLowerCase();
@@ -165,10 +167,19 @@ export class Gateway {
     };
     const observation: RouteObservation = { incomingProtocol: protocol, incomingModel: requestedModel ?? null, selectedModel: model.id, upstreamProvider: model.provider, upstreamModel: model.upstreamModel, mode,
       toolDefinitions: Array.isArray(incomingBody.tools) ? incomingBody.tools.length : 0 };
+    const normalizeRouteError = (normalized: GatewayError) => {
+      if (model.provider === "mtel" && model.providerProtocol === "anthropic" && modelFamily(observation.upstreamModel) === "gpt"
+          && normalized.status === 400 && /unsupported content block type/i.test(normalized.message)
+          && hasImages(mode === "passthrough" ? parsed.messages : merged.messages)) {
+        return new GatewayError("INVALID_REQUEST", "MTEL GPT rejected a request containing images. To send images with GPT, use Force model and select a vision-capable codex- model with the built-in ChatGPT connection.", 400);
+      }
+      return normalized;
+    };
     const recordFailure = (error: unknown): GatewayError => {
-      const normalized = normalizeError(error);
+      const original = normalizeError(error);
+      const normalized = normalizeRouteError(original);
       Object.assign(observation, { error: normalized.code, errorStatus: normalized.status,
-        errorReason: errorReason(normalized.message), latencyMs: performance.now() - started });
+        errorReason: errorReason(original.message), latencyMs: performance.now() - started });
       this.observer.record(observation);
       return normalized;
     };
