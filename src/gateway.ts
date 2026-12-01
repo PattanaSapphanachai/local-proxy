@@ -5,7 +5,7 @@ import { SessionService } from "./sessions/service.ts";
 import { RoutingService } from "./routing/service.ts";
 import { AdapterRegistry } from "./adapters/provider.ts";
 import { flattenToolReferences } from "./adapters/anthropic.ts";
-import { stopSequences } from "./adapters/helpers.ts";
+import { sse, stopSequences } from "./adapters/helpers.ts";
 import type { ProviderClient } from "./providers/client.ts";
 import { ContextManager } from "./context/manager.ts";
 import type { Observer } from "./observability.ts";
@@ -239,7 +239,61 @@ export class Gateway {
           self.observer.record(observation);
         } catch (error) { const normalized = recordFailure(error); yield* clientAdapter.buildClientStreamEvents({ type: "error", error: normalized.canonical() }, clientState); }
       }
-      return { stream: true, sessionId: merged.id, mode, events: translate() };
+      // Anthropic-to-Anthropic passthrough: forward native events unchanged so thinking blocks, signatures, pings and
+      // any newer event types reach the client. The proxy only reads them for the session and the request log, and
+      // rewrites text deltas solely to apply a stop sequence it enforces locally.
+      async function* forwardNative(): AsyncIterable<string> {
+        const accumulator = new StreamAccumulator(); let firstToken: number | undefined;
+        const upstreamState: Record<string, unknown> = {};
+        const guard = localStops?.length ? new StopSequenceGuard(localStops) : undefined;
+        let textIndex: unknown;
+        const emit = (nativeEvent: Record<string, unknown>): string => {
+          for (const event of targetAdapter.translateStreamEvent(nativeEvent, upstreamState)) {
+            if (firstToken === undefined && (event.type === "text_delta" || event.type === "tool_call_start")) firstToken = performance.now();
+            accumulator.add(event);
+          }
+          return sse(nativeEvent, String(nativeEvent.type));
+        };
+        const flush = (): string[] => {
+          const held = guard?.flush();
+          return held ? [emit({ type: "content_block_delta", index: textIndex, delta: { type: "text_delta", text: held } })] : [];
+        };
+        try {
+          for await (const nativeEvent of upstreamEvents()) {
+            if (nativeEvent.type === "error") {
+              const failed = targetAdapter.translateStreamEvent(nativeEvent, upstreamState).find((event) => event.type === "error");
+              const error = failed?.type === "error" ? failed.error : { code: "UPSTREAM_UNAVAILABLE" as const, message: "Anthropic stream error", status: 502 };
+              recordFailure(new GatewayError(error.code, error.message, error.status, error.retryable));
+              yield sse(nativeEvent, "error");
+              return;
+            }
+            const delta = nativeEvent.delta as { type?: unknown; text?: unknown } | undefined;
+            if (guard && nativeEvent.type === "content_block_delta" && delta?.type === "text_delta" && typeof delta.text === "string") {
+              if (textIndex !== undefined && textIndex !== nativeEvent.index) yield* flush();
+              textIndex = nativeEvent.index;
+              const text = guard.push(delta.text);
+              if (text) yield emit({ ...nativeEvent, delta: { ...delta, text } });
+              if (guard.matched) {
+                // Leaving the loop closes the upstream stream, so the provider stops generating past the stop sequence.
+                yield emit({ type: "content_block_stop", index: textIndex });
+                yield emit({ type: "message_delta", delta: { stop_reason: "stop_sequence", stop_sequence: guard.matched }, usage: { output_tokens: accumulator.usage.outputTokens ?? 0 } });
+                yield emit({ type: "message_stop" });
+                break;
+              }
+              continue;
+            }
+            yield* flush();
+            yield emit(nativeEvent);
+          }
+          yield* flush();
+          await self.sessions.appendAssistant(merged.id, accumulator.message());
+          Object.assign(observation, { latencyMs: performance.now() - started, timeToFirstTokenMs: firstToken === undefined ? undefined : firstToken - started,
+            inputTokens: accumulator.usage.inputTokens, outputTokens: accumulator.usage.outputTokens, toolCalls: accumulator.blocks.filter((b) => b.type === "tool_call").length });
+          self.observer.record(observation);
+        } catch (error) { const normalized = recordFailure(error); yield* clientAdapter.buildClientStreamEvents({ type: "error", error: normalized.canonical() }, {}); }
+      }
+      const nativeStream = mode === "passthrough" && protocol === "anthropic" && model.providerProtocol === "anthropic";
+      return { stream: true, sessionId: merged.id, mode, events: nativeStream ? forwardNative() : translate() };
     } catch (error) { throw recordFailure(error); }
   }
 }

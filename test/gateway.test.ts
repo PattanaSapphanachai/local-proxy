@@ -309,6 +309,34 @@ test("stream forwards first delta before upstream completion and stores at bound
   const stored = await sessions.get("stream"); assert.equal((stored?.messages[1].content[0] as any).text, "first second");
 });
 
+test("Anthropic passthrough streams forward native events, including thinking and pings, unchanged", async () => {
+  const observations: RouteObservation[] = [];
+  const { gateway, providers, sessions } = setup("claude", { record: (observation) => observations.push(observation) });
+  const events = [
+    { type: "message_start", message: { id: "native-1", type: "message", role: "assistant", content: [], model: "claude-upstream", usage: { input_tokens: 5, output_tokens: 1 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "synthetic reasoning" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "fixture-signature" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "ping" },
+    { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "answer" } },
+    { type: "content_block_stop", index: 1 },
+    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 7 } },
+    { type: "message_stop" }
+  ];
+  providers.streamFactory = async function* () { yield* events; };
+  const result = await gateway.handle("anthropic", { model: "claude", messages: [{ role: "user", content: "think" }], stream: true, max_tokens: 50 }, "native-stream");
+  assert.equal(result.mode, "passthrough");
+  assert.ok(result.stream);
+  const frames: string[] = [];
+  for await (const frame of result.events) frames.push(frame);
+  assert.deepEqual(frames, events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`));
+  assert.equal(((await sessions.get("native-stream"))?.messages.at(-1)?.content[0] as any).text, "answer");
+  assert.equal(observations[0].inputTokens, 5); assert.equal(observations[0].outputTokens, 7);
+  assert.equal(observations[0].error, undefined);
+});
+
 test("Anthropic stream emits one terminal sequence", async () => {
   const { gateway, providers, sessions } = setup("claude");
   providers.streamFactory = async function* () {
