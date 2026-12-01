@@ -5,11 +5,12 @@ import { SessionService } from "./sessions/service.ts";
 import { RoutingService } from "./routing/service.ts";
 import { AdapterRegistry } from "./adapters/provider.ts";
 import { flattenToolReferences } from "./adapters/anthropic.ts";
+import { stopSequences } from "./adapters/helpers.ts";
 import type { ProviderClient } from "./providers/client.ts";
 import { ContextManager } from "./context/manager.ts";
 import type { Observer } from "./observability.ts";
 import { NoopObserver } from "./observability.ts";
-import { GatewayError, normalizeError } from "./errors.ts";
+import { errorReason, GatewayError, normalizeError } from "./errors.ts";
 
 export type GatewayResult =
   | { stream: false; sessionId: string; mode: "passthrough" | "converted"; body: Record<string, unknown> }
@@ -40,27 +41,35 @@ const modelSeries = (model: string): string | undefined => {
   return gpt[1] === "6" ? "gpt-6" : `gpt-${gpt[1]}${gpt[2] ? `.${gpt[2]}` : ""}`;
 };
 
-// Some upstreams reject stop sequences (the ChatGPT transport behind codex- models clears `stop`). On converted routes the
-// gateway enforces them itself: the reply ends just before the first stop sequence, as the APIs do, with stop reason
-// "stop_sequence". Where the upstream already honored them the text never contains one, so this changes nothing.
-export function cutAtStopSequence(blocks: CanonicalContentBlock[], stops: string[] | undefined): CanonicalContentBlock[] | undefined {
+// Find the earliest complete stop in the text. At equal positions, keep the caller's sequence order.
+function firstStop(text: string, stops: string[]) {
+  let match: { index: number; sequence: string } | undefined;
+  for (const sequence of stops) {
+    const index = text.indexOf(sequence);
+    if (index >= 0 && (!match || index < match.index)) match = { index, sequence };
+  }
+  return match;
+}
+
+function cutAtStopSequence<T extends { type?: unknown; text?: unknown }>(blocks: T[], stops: string[] | undefined) {
   if (!stops?.length) return undefined;
   for (let index = 0; index < blocks.length; index++) {
-    const block = blocks[index]; if (block.type !== "text") continue;
-    const at = Math.min(...stops.map((stop) => block.text.indexOf(stop)).filter((position) => position >= 0));
-    if (Number.isFinite(at)) return [...blocks.slice(0, index), { type: "text", text: block.text.slice(0, at) }];
+    const block = blocks[index];
+    if (block?.type !== "text" || typeof block.text !== "string") continue;
+    const match = firstStop(block.text, stops);
+    if (match) return { blocks: [...blocks.slice(0, index), { ...block, text: block.text.slice(0, match.index) }], sequence: match.sequence };
   }
   return undefined;
 }
 
 // Streaming form: holds back only the tail that could still grow into a stop sequence, releases the rest at once.
 class StopSequenceGuard {
-  #held = ""; matched = false;
+  #held = ""; matched?: string;
   constructor(private stops: string[]) {}
   push(text: string): string {
     const buffer = this.#held + text;
-    const at = Math.min(...this.stops.map((stop) => buffer.indexOf(stop)).filter((position) => position >= 0));
-    if (Number.isFinite(at)) { this.matched = true; this.#held = ""; return buffer.slice(0, at); }
+    const match = firstStop(buffer, this.stops);
+    if (match) { this.matched = match.sequence; this.#held = ""; return buffer.slice(0, match.index); }
     let keep = 0;
     for (const stop of this.stops) for (let length = Math.min(stop.length - 1, buffer.length); length > keep; length--) if (stop.startsWith(buffer.slice(buffer.length - length))) { keep = length; break; }
     this.#held = buffer.slice(buffer.length - keep);
@@ -130,6 +139,11 @@ export class Gateway {
     if (mode === "converted" && model.provider === "mtel" && model.providerProtocol === "anthropic" && modelSeries(model.upstreamModel) === "gpt-6") {
       delete builtBody.temperature;
     }
+    // MTEL's Claude transport rejects stop_sequences. Keep the native request otherwise intact.
+    const handlesClaudeStops = model.provider === "mtel" && model.providerProtocol === "anthropic" && modelFamily(model.upstreamModel) === "claude";
+    const localStops = handlesClaudeStops ? stopSequences(builtBody.stop_sequences) ?? parsed.settings.stopSequences
+      : mode === "converted" ? parsed.settings.stopSequences : undefined;
+    if (handlesClaudeStops) delete builtBody.stop_sequences;
     const metadataKey = `${model.provider}/${model.upstreamModel}`;
     const upstreamBody = this.#metadataRejected.has(metadataKey) ? withoutMetadata(builtBody) : builtBody;
     // Safety nets only, each retried once and said so: an upstream that replays history (Meridian without a
@@ -151,19 +165,34 @@ export class Gateway {
     };
     const observation: RouteObservation = { incomingProtocol: protocol, incomingModel: requestedModel ?? null, selectedModel: model.id, upstreamProvider: model.provider, upstreamModel: model.upstreamModel, mode,
       toolDefinitions: Array.isArray(incomingBody.tools) ? incomingBody.tools.length : 0 };
+    const recordFailure = (error: unknown): GatewayError => {
+      const normalized = normalizeError(error);
+      Object.assign(observation, { error: normalized.code, errorStatus: normalized.status,
+        errorReason: errorReason(normalized.message), latencyMs: performance.now() - started });
+      this.observer.record(observation);
+      return normalized;
+    };
     try {
       if (!parsed.stream) {
         const complete = (body: Record<string, unknown>) => this.providers.complete({ providerId: model.provider, protocol: model.providerProtocol, body, stream: false, headers: clientHeaders });
         let raw: Record<string, unknown>;
         try { raw = await complete(upstreamBody); }
         catch (error) { const retry = retryBodyFor(error); if (!retry) throw error; raw = await complete(retry); }
-        const canonical = targetAdapter.normalizeUpstreamResponse(raw);
-        const cut = mode === "converted" ? cutAtStopSequence(canonical.message.content, parsed.settings.stopSequences) : undefined;
-        if (cut) { canonical.message.content = cut; canonical.stopReason = "stop_sequence"; }
+        let reply = raw;
+        if (mode === "passthrough" && handlesClaudeStops && Array.isArray(raw.content)) {
+          // Cut native blocks before normalizing so thinking, citations, and other native fields survive.
+          const cut = cutAtStopSequence(raw.content, localStops);
+          if (cut) reply = { ...raw, content: cut.blocks, stop_reason: "stop_sequence", stop_sequence: cut.sequence };
+        }
+        const canonical = targetAdapter.normalizeUpstreamResponse(reply);
+        if (mode === "converted") {
+          const cut = cutAtStopSequence(canonical.message.content, localStops);
+          if (cut) { canonical.message.content = cut.blocks; canonical.stopReason = "stop_sequence"; canonical.stopSequence = cut.sequence; }
+        }
         await this.sessions.appendAssistant(merged.id, canonical.message);
         Object.assign(observation, { latencyMs: performance.now() - started, inputTokens: canonical.usage?.inputTokens, outputTokens: canonical.usage?.outputTokens, toolCalls: canonical.message.content.filter((b) => b.type === "tool_call").length });
         this.observer.record(observation);
-        return { stream: false, sessionId: merged.id, mode, body: mode === "passthrough" ? raw : clientAdapter.buildClientResponse(canonical) };
+        return { stream: false, sessionId: merged.id, mode, body: mode === "passthrough" ? reply : clientAdapter.buildClientResponse(canonical) };
       }
       const self = this;
       async function* upstreamEvents(): AsyncIterable<Record<string, unknown>> {
@@ -178,8 +207,7 @@ export class Gateway {
       async function* translate(): AsyncIterable<string> {
         const accumulator = new StreamAccumulator(); let firstToken: number | undefined;
         const upstreamState: Record<string, unknown> = {}; const clientState: Record<string, unknown> = {};
-        const stops = parsed.settings.stopSequences;
-        const guard = mode === "converted" && stops?.length ? new StopSequenceGuard(stops) : undefined;
+        const guard = localStops?.length ? new StopSequenceGuard(localStops) : undefined;
         const deliver = (event: CanonicalStreamEvent): string[] => {
           if (firstToken === undefined && (event.type === "text_delta" || event.type === "tool_call_start")) firstToken = performance.now();
           accumulator.add(event); return clientAdapter.buildClientStreamEvents(event, clientState);
@@ -187,12 +215,17 @@ export class Gateway {
         try {
           upstream: for await (const nativeEvent of upstreamEvents()) {
             for (const event of targetAdapter.translateStreamEvent(nativeEvent, upstreamState)) {
+              if (event.type === "error") {
+                const failure = recordFailure(new GatewayError(event.error.code, event.error.message, event.error.status, event.error.retryable));
+                yield* deliver({ type: "error", error: failure.canonical() });
+                return;
+              }
               if (!guard) { yield* deliver(event); continue; }
               if (event.type === "text_delta") {
                 const text = guard.push(event.text);
                 if (text) yield* deliver({ type: "text_delta", text });
                 // Leaving the loop closes the upstream stream, so the provider stops generating past the stop sequence.
-                if (guard.matched) { yield* deliver({ type: "message_end", reason: "stop_sequence" }); break upstream; }
+                if (guard.matched) { yield* deliver({ type: "message_end", reason: "stop_sequence", stopSequence: guard.matched }); break upstream; }
                 continue;
               }
               const held = guard.flush(); if (held) yield* deliver({ type: "text_delta", text: held });
@@ -204,9 +237,9 @@ export class Gateway {
           Object.assign(observation, { latencyMs: performance.now() - started, timeToFirstTokenMs: firstToken === undefined ? undefined : firstToken - started,
             inputTokens: accumulator.usage.inputTokens, outputTokens: accumulator.usage.outputTokens, toolCalls: accumulator.blocks.filter((b) => b.type === "tool_call").length });
           self.observer.record(observation);
-        } catch (error) { const normalized = normalizeError(error); observation.error = normalized.code; self.observer.record(observation); for (const frame of clientAdapter.buildClientStreamEvents({ type: "error", error: normalized.canonical() }, clientState)) yield frame; }
+        } catch (error) { const normalized = recordFailure(error); yield* clientAdapter.buildClientStreamEvents({ type: "error", error: normalized.canonical() }, clientState); }
       }
       return { stream: true, sessionId: merged.id, mode, events: translate() };
-    } catch (error) { const normalized = normalizeError(error); observation.error = normalized.code; observation.latencyMs = performance.now() - started; this.observer.record(observation); throw normalized; }
+    } catch (error) { throw recordFailure(error); }
   }
 }

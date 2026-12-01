@@ -113,7 +113,8 @@ test("force-provider maps a legacy Desktop classifier ID to the available Claude
   const result = await gateway.handle("anthropic", body, undefined, classifierHeaders);
   assert.equal(result.mode, "passthrough");
   assert.equal(providers.requests[0].providerId, "mtel");
-  assert.deepEqual(providers.requests[0].body, { ...body, model: "claude-sonnet-5-5" });
+  const { stop_sequences: _stops, ...expectedBody } = body;
+  assert.deepEqual(providers.requests[0].body, { ...expectedBody, model: "claude-sonnet-5-5" });
   assert.equal(observations[0].incomingModel, "claude-sonnet-4-6");
   assert.equal(observations[0].upstreamModel, "claude-sonnet-5-5");
   assert.equal(routing.get().modelId, "claude-opus-5-5");
@@ -236,9 +237,42 @@ test("request observations count tool definitions even when the upstream rejects
   assert.match(frames.join(""), /too many tools/);
   assert.equal(observations.length, 1);
   assert.equal(observations[0].error, "INVALID_REQUEST");
+  assert.equal(observations[0].errorStatus, 400);
+  assert.equal(observations[0].errorReason, "tool_limit");
   assert.equal(observations[0].toolDefinitions, 257);
   assert.equal(observations[0].toolCalls, undefined);
   assert.doesNotMatch(JSON.stringify(observations[0]), /private_tool_|input_schema/);
+});
+
+test("non-streaming rejections log a fixed reason and status without upstream text", async () => {
+  const observations: RouteObservation[] = [];
+  const { gateway, providers } = setup("claude", { record: (observation) => observations.push(observation) });
+  const message = "Upstream 400: temperature is not supported; echoed-private-value";
+  providers.complete = async () => { throw new GatewayError("INVALID_REQUEST", message, 400); };
+  await assert.rejects(gateway.handle("anthropic", { messages: [{ role: "user", content: "check" }] }), { message });
+  assert.equal(observations.length, 1);
+  assert.equal(observations[0].errorStatus, 400);
+  assert.equal(observations[0].errorReason, "temperature");
+  assert.doesNotMatch(JSON.stringify(observations[0]), /echoed-private-value/);
+});
+
+test("in-band stream errors end the request and are not recorded as successes", async () => {
+  const observations: RouteObservation[] = [];
+  const { gateway, providers } = setup("claude", { record: (observation) => observations.push(observation) });
+  providers.streamFactory = async function* () {
+    yield { type: "error", error: { message: "Unexpected tool_reference: echoed-private-value" } };
+    yield { type: "message_stop" };
+  };
+  const result = await gateway.handle("anthropic", { messages: [{ role: "user", content: "check" }], stream: true });
+  assert.ok(result.stream);
+  const frames: string[] = [];
+  for await (const frame of result.events) frames.push(frame);
+  assert.equal(frames.length, 1);
+  assert.match(frames[0], /event: error/);
+  assert.equal(observations.length, 1);
+  assert.equal(observations[0].error, "UPSTREAM_UNAVAILABLE");
+  assert.equal(observations[0].errorReason, "tool_reference");
+  assert.doesNotMatch(JSON.stringify(observations[0]), /echoed-private-value/);
 });
 
 test("global effort overrides request effort for the globally selected model", async () => {
@@ -482,14 +516,69 @@ test("force-provider routes the Sonnet classifier to MTEL GPT 6 without unsuppor
   assert.deepEqual(providers.requests[0].body.stop_sequences, ["</block>"]);
 });
 
-test("a [1m] context tag is dropped before routing, so Claude routes send the plain model ID", async () => {
+test("MTEL Claude omits classifier stops upstream and preserves the native reply when applying a stop", async () => {
   const id = "claude-sonnet-5-5";
-  const { gateway, providers, routing } = setup(id, undefined, [{ id, provider: "mtel", providerProtocol: "anthropic", upstreamModel: id, capabilities }]);
-  providers.responses.push(anthropicResponse("<block>no"));
+  const { gateway, providers, routing, sessions } = setup(id, undefined, [{ id, provider: "mtel", providerProtocol: "anthropic", upstreamModel: id, capabilities }]);
   routing.update({ mode: "force-provider" });
-  const result = await gateway.handle("anthropic", classifierRequest(`${id}[1m]`), undefined, classifierHeaders);
-  assert.equal(result.mode, "passthrough"); assert.equal(providers.requests[0].body.model, id);
-  assert.deepEqual(providers.requests[0].body.stop_sequences, ["</block>"]);
+  const thinking = { type: "thinking", thinking: "synthetic", signature: "fixture" };
+  const upstream = { ...anthropicResponse("fixture", [thinking, { type: "text", text: "<block>no</block> trailing text" }]), model: id };
+  providers.responses.push(upstream);
+  const { stop_sequences, ...body } = classifierRequest(`${id}[1m]`);
+  const result = await gateway.handle("anthropic", { ...body, stop_sequences }, "mtel-stop", classifierHeaders);
+  assert.equal(result.mode, "passthrough");
+  assert.deepEqual(providers.requests[0].body, { ...body, model: id });
+  assert.deepEqual(providers.requests[0].headers, classifierHeaders);
+  assert.equal(result.stream, false);
+  if (!result.stream) assert.deepEqual(result.body, {
+    ...upstream, content: [thinking, { type: "text", text: "<block>no" }], stop_reason: "stop_sequence", stop_sequence: "</block>"
+  });
+  assert.deepEqual((await sessions.get("mtel-stop"))?.messages.at(-1)?.content, [{ type: "text", text: "<block>no" }]);
+
+  providers.responses.push(upstream);
+  const unmatched = await gateway.handle("anthropic", { ...body, stop_sequences: ["not present"] });
+  if (!unmatched.stream) assert.deepEqual(unmatched.body, upstream);
+});
+
+test("MTEL Claude stops streaming at a split marker in passthrough", async () => {
+  const { gateway, providers, routing } = setup("claude");
+  routing.update({ mode: "force-provider" });
+  let closed = false;
+  providers.streamFactory = async function* () {
+    try {
+      yield { type: "message_start", message: { id: "msg_fixture" } };
+      for (const text of ["<block>yes</bl", "ock> trailing text"]) {
+        yield { type: "content_block_delta", delta: { type: "text_delta", text } };
+      }
+      assert.fail("upstream should close at the stop marker");
+    } finally { closed = true; }
+  };
+  const result = await gateway.handle("anthropic", { ...classifierRequest("claude-upstream"), stream: true });
+  assert.equal(result.mode, "passthrough");
+  assert.ok(result.stream);
+  const frames = [];
+  for await (const frame of result.events) frames.push(JSON.parse(frame.split("\n")[1].slice(6)));
+  assert.ok(closed);
+  assert.equal(Object.hasOwn(providers.requests[0].body, "stop_sequences"), false);
+  assert.equal(frames.filter((frame) => frame.type === "content_block_delta").map((frame) => frame.delta.text).join(""), "<block>yes");
+  assert.deepEqual(frames.find((frame) => frame.delta?.stop_reason)?.delta, { stop_reason: "stop_sequence", stop_sequence: "</block>" });
+  assert.equal(frames.filter((frame) => frame.type === "message_stop").length, 1);
+});
+
+test("MTEL Claude handles converted stops without stripping native stops on other providers", async () => {
+  const converted = setup("claude");
+  converted.providers.responses.push(anthropicResponse("answer END more"));
+  const result = await converted.gateway.handle("openai", { messages: [{ role: "user", content: "check" }], stop: ["END"] });
+  assert.equal(Object.hasOwn(converted.providers.requests[0].body, "stop_sequences"), false);
+  assert.equal(result.mode, "converted");
+  assert.equal((result as any).body.choices[0].message.content, "answer ");
+  assert.equal((result as any).body.choices[0].finish_reason, "stop");
+
+  const other = setup("claude", undefined, [{ ...modelData[0], provider: "other" }]);
+  const upstream = anthropicResponse("answer");
+  other.providers.responses.push(upstream);
+  const passthrough = await other.gateway.handle("anthropic", classifierRequest("claude"));
+  assert.deepEqual(other.providers.requests[0].body.stop_sequences, ["</block>"]);
+  if (!passthrough.stream) assert.deepEqual(passthrough.body, upstream);
 });
 
 // codex- models run on the ChatGPT transport, which rejects `stop`; the gateway clears it and cuts the reply itself.

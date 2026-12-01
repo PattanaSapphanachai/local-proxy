@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { JsonConsoleObserver, LogBuffer } from "../src/observability.ts";
+import { formatObservation, JsonConsoleObserver, LogBuffer } from "../src/observability.ts";
+import { errorReason } from "../src/errors.ts";
 import type { RouteObservation } from "../src/types.ts";
 
 const observation: RouteObservation = {
@@ -25,6 +26,26 @@ test("info request logs are compact and rounded", () => {
 
 test("debug preserves the full routing observation", () => {
   assert.deepEqual(JSON.parse(capture("debug")[0]), { event: "gateway_request", ...observation });
+});
+
+test("failure logs expose the status and only a fixed diagnostic label", () => {
+  const messages = [
+    ["Upstream 400: tools: array exceeds maximum length", "tool_limit"],
+    ["Upstream 400: Unexpected tool_reference with sensitive data", "tool_reference"],
+    ["Upstream 400: Tool Search requires defer_loading", "tool_search"],
+    ["Upstream 400: Missing anthropic-beta header", "beta_header"],
+    ["Upstream 400: Invalid request with sensitive data", undefined]
+  ] as const;
+  for (const [message, reason] of messages) {
+    const failure = { ...observation, error: "INVALID_REQUEST", errorStatus: 400, errorReason: errorReason(message) };
+    for (const level of ["info", "debug"] as const) {
+      const line = formatObservation(failure, level);
+      const entry = JSON.parse(line);
+      assert.equal(entry.errorStatus, 400);
+      assert.equal(entry.errorReason, reason);
+      assert.doesNotMatch(line, /sensitive data|Upstream 400/);
+    }
+  }
 });
 
 test("silent disables request logs", () => assert.deepEqual(capture("silent"), []));

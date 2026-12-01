@@ -9,12 +9,13 @@ const configuredLogLevel = (): GatewayLogLevel => {
 
 export function formatObservation(observation: RouteObservation, level: "info" | "debug" = "info"): string {
   if (level === "debug") return JSON.stringify({ event: "gateway_request", ...observation });
-  const { incomingModel, incomingProtocol, upstreamModel, mode, latencyMs, timeToFirstTokenMs, inputTokens, outputTokens, toolDefinitions, toolCalls, error } = observation;
+  const { incomingModel, incomingProtocol, upstreamModel, mode, latencyMs, timeToFirstTokenMs, inputTokens, outputTokens, toolDefinitions, toolCalls, error, errorStatus, errorReason } = observation;
   return JSON.stringify({ event: "request", route: `${incomingModel ?? incomingProtocol}→${upstreamModel}`, mode, toolDefinitions,
     ...(latencyMs === undefined ? {} : { ms: Math.round(latencyMs) }),
     ...(timeToFirstTokenMs === undefined ? {} : { ttftMs: Math.round(timeToFirstTokenMs) }),
     ...(inputTokens === undefined && outputTokens === undefined ? {} : { tokens: `${inputTokens ?? 0}/${outputTokens ?? 0}` }),
-    ...(toolCalls ? { tools: toolCalls } : {}), ...(error ? { error } : {}) });
+    ...(toolCalls ? { tools: toolCalls } : {}),
+    ...(error ? { error, errorStatus, errorReason } : {}) });
 }
 
 // In-memory ring of recent log lines for the control UI (GET /logs, GET /logs/stream).

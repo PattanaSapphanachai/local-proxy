@@ -40,6 +40,7 @@ export interface CanonicalResponse {
   id: string;
   message: CanonicalMessage;
   stopReason?: string;
+  stopSequence?: string;
   usage?: { inputTokens?: number; outputTokens?: number };
 }
 
@@ -50,7 +51,7 @@ export type CanonicalStreamEvent =
   | { type: "tool_call_delta"; id: string; argumentsDelta: string }
   | { type: "tool_call_end"; id: string }
   | { type: "usage"; inputTokens?: number; outputTokens?: number }
-  | { type: "message_end"; reason?: string }
+  | { type: "message_end"; reason?: string; stopSequence?: string }
   | { type: "error"; error: CanonicalGatewayError };
 
 export interface ModelCapabilities { tools: boolean; vision: boolean; reasoning: boolean; streaming: boolean }
@@ -94,4 +95,5 @@ export interface RouteObservation {
   /** Number of entries in the client's tools array, including deferred definitions. */
   toolDefinitions: number;
   toolCalls?: number; compacted?: boolean; error?: string;
+  errorStatus?: number; errorReason?: string;
 }
