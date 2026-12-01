@@ -23,19 +23,36 @@ function parseMessage(item: any): CanonicalMessage[] {
   return [message(item.role, blocks)];
 }
 
+type ImageBlock = Extract<CanonicalContentBlock, { type: "image" }>;
+const imagePart = (block: ImageBlock) => ({ type: "image_url" as const, image_url: { url: block.url ?? `data:${block.mediaType};base64,${block.data}` } });
+
 function buildMessages(messages: CanonicalMessage[]): Record<string, unknown>[] {
   const result: Record<string, unknown>[] = [];
   for (const item of messages) {
     const calls = item.content.filter((block) => block.type === "tool_call");
     const results = item.content.filter((block) => block.type === "tool_result");
     const regular = item.content.filter((block) => block.type === "text" || block.type === "image");
-    if (regular.length || calls.length) {
-      const content = regular.map((block) => block.type === "text" ? { type: "text", text: block.text } : { type: "image_url", image_url: { url: block.url ?? `data:${block.mediaType};base64,${block.data}` } });
-      const out: Record<string, unknown> = { role: item.role, content: content.length === 1 && content[0].type === "text" ? (content[0] as any).text : content };
-      if (calls.length) out.tool_calls = calls.map((block: any) => ({ id: block.id, type: "function", function: { name: block.name, arguments: typeof block.arguments === "string" ? block.arguments : JSON.stringify(block.arguments) } }));
+    const toolImages: ReturnType<typeof imagePart>[] = [];
+    const toolMessages = results.map((block) => {
+      // OpenAI tool messages accept text; put images in the following user message after all tool replies.
+      let content = block.content;
+      if (Array.isArray(content)) {
+        const images = content.flatMap((part) => part?.type === "image" ? [{ type: "image", mediaType: part.source?.media_type, data: part.source?.data, url: part.source?.url } as const] : []);
+        if (images.length) {
+          toolImages.push(...images.map(imagePart));
+          content = content.filter((part) => part?.type !== "image").map((part) => part?.type === "text" ? String(part.text ?? "") : JSON.stringify(part)).join("\n");
+        }
+      }
+      return { role: "tool", tool_call_id: block.toolCallId, content: typeof content === "string" ? content : JSON.stringify(content) };
+    });
+    if (toolImages.length) result.push(...toolMessages);
+    if (regular.length || calls.length || toolImages.length) {
+      const content = [...regular.map((block) => block.type === "text" ? { type: "text" as const, text: block.text } : imagePart(block)), ...toolImages];
+      const out: Record<string, unknown> = { role: item.role, content: content.length === 1 && content[0].type === "text" ? content[0].text : content };
+      if (calls.length) out.tool_calls = calls.map((block) => ({ id: block.id, type: "function", function: { name: block.name, arguments: typeof block.arguments === "string" ? block.arguments : JSON.stringify(block.arguments) } }));
       result.push(out);
     }
-    for (const block of results as any[]) result.push({ role: "tool", tool_call_id: block.toolCallId, content: typeof block.content === "string" ? block.content : JSON.stringify(block.content) });
+    if (!toolImages.length) result.push(...toolMessages);
   }
   return result;
 }

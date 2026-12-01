@@ -32,6 +32,8 @@ curl -X PUT http://127.0.0.1:8787/routing \
   -d '{"mode":"force-model","model":"codex-gpt-5.6-sol","reasoningEffort":"high"}'
 ```
 
+For GPT image input, use a vision-capable `codex-` model (for example, `codex-gpt-6.2-sol`) with the built-in ChatGPT connection and **Force model**. MTEL's GPT `/v1/messages` bridge may reject images even when the model itself supports them. The gateway preserves the selected provider: it does not silently send attachments to ChatGPT or switch to Claude.
+
 Switch back to MTEL with the ordinary model ID:
 
 ```bash
