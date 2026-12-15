@@ -32,6 +32,26 @@ export function flattenToolReferences(body: Record<string, unknown>): Record<str
   return changed ? { ...body, messages } : body;
 }
 
+export function mergeAdjacentAnthropicTurns(messages: unknown[]): unknown[] {
+  type Turn = { role: "user" | "assistant"; content: string | unknown[] };
+  const isTurn = (value: unknown): value is Turn => {
+    if (!value || typeof value !== "object") return false;
+    const { role, content } = value as Partial<Turn>;
+    return (role === "user" || role === "assistant") && (typeof content === "string" || Array.isArray(content));
+  };
+  const blocks = (content: Turn["content"]) => typeof content === "string" ? [{ type: "text", text: content }] : content;
+  const merged: unknown[] = [];
+  for (const message of messages) {
+    const previous = merged.at(-1);
+    if (isTurn(previous) && isTurn(message) && previous.role === message.role) {
+      merged[merged.length - 1] = { ...previous, content: [...blocks(previous.content), ...blocks(message.content)] };
+    } else {
+      merged.push(message);
+    }
+  }
+  return merged;
+}
+
 function parseMessages(body: Record<string, unknown>): CanonicalMessage[] {
   const result: CanonicalMessage[] = [];
   if (body.system) result.push(message("system", parseBlocks(body.system)));

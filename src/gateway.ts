@@ -4,7 +4,7 @@ import { ModelRegistry } from "./models/registry.ts";
 import { SessionService } from "./sessions/service.ts";
 import { RoutingService } from "./routing/service.ts";
 import { AdapterRegistry } from "./adapters/provider.ts";
-import { flattenToolReferences } from "./adapters/anthropic.ts";
+import { flattenToolReferences, mergeAdjacentAnthropicTurns } from "./adapters/anthropic.ts";
 import { sse, stopSequences } from "./adapters/helpers.ts";
 import type { ProviderClient } from "./providers/client.ts";
 import { ContextManager } from "./context/manager.ts";
@@ -141,11 +141,16 @@ export class Gateway {
     if (mode === "converted" && model.provider === "mtel" && model.providerProtocol === "anthropic" && modelSeries(model.upstreamModel) === "gpt-6") {
       delete builtBody.temperature;
     }
-    // MTEL's Claude transport rejects stop_sequences. Keep the native request otherwise intact.
-    const handlesClaudeStops = model.provider === "mtel" && model.providerProtocol === "anthropic" && modelFamily(model.upstreamModel) === "claude";
-    const localStops = handlesClaudeStops ? stopSequences(builtBody.stop_sequences) ?? parsed.settings.stopSequences
+    // MTEL's Claude transport requires alternating roles and rejects stop_sequences.
+    const mtelClaude = model.provider === "mtel" && model.providerProtocol === "anthropic" && modelFamily(model.upstreamModel) === "claude";
+    const localStops = mtelClaude ? stopSequences(builtBody.stop_sequences) ?? parsed.settings.stopSequences
       : mode === "converted" ? parsed.settings.stopSequences : undefined;
-    if (handlesClaudeStops) delete builtBody.stop_sequences;
+    if (mtelClaude) {
+      delete builtBody.stop_sequences;
+      if (mode === "passthrough" && Array.isArray(builtBody.messages)) {
+        builtBody.messages = mergeAdjacentAnthropicTurns(builtBody.messages);
+      }
+    }
     const metadataKey = `${model.provider}/${model.upstreamModel}`;
     const upstreamBody = this.#metadataRejected.has(metadataKey) ? withoutMetadata(builtBody) : builtBody;
     // Safety nets only, each retried once and said so: an upstream that replays history (Meridian without a
@@ -190,7 +195,7 @@ export class Gateway {
         try { raw = await complete(upstreamBody); }
         catch (error) { const retry = retryBodyFor(error); if (!retry) throw error; raw = await complete(retry); }
         let reply = raw;
-        if (mode === "passthrough" && handlesClaudeStops && Array.isArray(raw.content)) {
+        if (mode === "passthrough" && mtelClaude && Array.isArray(raw.content)) {
           // Cut native blocks before normalizing so thinking, citations, and other native fields survive.
           const cut = cutAtStopSequence(raw.content, localStops);
           if (cut) reply = { ...raw, content: cut.blocks, stop_reason: "stop_sequence", stop_sequence: cut.sequence };

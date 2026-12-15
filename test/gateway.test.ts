@@ -48,6 +48,23 @@ test("same-provider Anthropic and OpenAI requests take passthrough path", async 
   assert.equal(o.mode, "passthrough"); assert.equal(openai.providers.requests[0].body.model, "gpt-upstream");
 });
 
+test("MTEL Claude combines adjacent native turns without losing content blocks", async () => {
+  const { gateway, providers, routing } = setup();
+  routing.update({ mode: "force-provider" });
+  const context = { type: "text", text: "extra context", cache_control: { type: "ephemeral" } };
+  const body = {
+    model: "claude-upstream", max_tokens: 20,
+    messages: [{ role: "user", content: "prompt" }, { role: "user", content: [context] }]
+  };
+  providers.responses.push(anthropicResponse("hello"));
+  const result = await gateway.handle("anthropic", body);
+  assert.equal(result.mode, "passthrough");
+  assert.deepEqual(providers.requests[0].body.messages, [
+    { role: "user", content: [{ type: "text", text: "prompt" }, context] }
+  ]);
+  assert.equal(body.messages.length, 2);
+});
+
 test("cross-provider translation works in both directions", async () => {
   const toOpenAI = setup("gpt"); toOpenAI.providers.responses.push(openaiResponse("from gpt"));
   const a = await toOpenAI.gateway.handle("anthropic", { messages: [{ role: "user", content: "hi" }], max_tokens: 50 }, "cross-a");
