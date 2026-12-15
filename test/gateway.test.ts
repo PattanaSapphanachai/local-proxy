@@ -65,6 +65,35 @@ test("MTEL Claude combines adjacent native turns without losing content blocks",
   assert.equal(body.messages.length, 2);
 });
 
+test("MTEL Claude moves inline system content out of native turn history", async () => {
+  const { gateway, providers, routing } = setup();
+  routing.update({ mode: "force-provider" });
+  const cachedInstruction = { type: "text", text: "middle instruction", cache_control: { type: "ephemeral" } };
+  const body = {
+    model: "claude-upstream", max_tokens: 20, system: "base instruction",
+    messages: [
+      { role: "user", content: "question" },
+      { role: "system", content: [cachedInstruction] },
+      { role: "user", content: "extra context" },
+      { role: "assistant", content: "answer" },
+      { role: "user", content: "follow-up" },
+      { role: "system", content: "final instruction" }
+    ]
+  };
+  providers.responses.push(anthropicResponse("hello"));
+  const result = await gateway.handle("anthropic", body);
+  assert.equal(result.mode, "passthrough");
+  assert.deepEqual(providers.requests[0].body.system, [
+    { type: "text", text: "base instruction" }, cachedInstruction, { type: "text", text: "final instruction" }
+  ]);
+  assert.deepEqual(providers.requests[0].body.messages, [
+    { role: "user", content: [{ type: "text", text: "question" }, { type: "text", text: "extra context" }] },
+    { role: "assistant", content: "answer" },
+    { role: "user", content: "follow-up" }
+  ]);
+  assert.equal(body.messages.length, 6);
+});
+
 test("cross-provider translation works in both directions", async () => {
   const toOpenAI = setup("gpt"); toOpenAI.providers.responses.push(openaiResponse("from gpt"));
   const a = await toOpenAI.gateway.handle("anthropic", { messages: [{ role: "user", content: "hi" }], max_tokens: 50 }, "cross-a");

@@ -4,7 +4,7 @@ import { ModelRegistry } from "./models/registry.ts";
 import { SessionService } from "./sessions/service.ts";
 import { RoutingService } from "./routing/service.ts";
 import { AdapterRegistry } from "./adapters/provider.ts";
-import { flattenToolReferences, mergeAdjacentAnthropicTurns } from "./adapters/anthropic.ts";
+import { flattenToolReferences, normalizeMtelClaudeHistory } from "./adapters/anthropic.ts";
 import { sse, stopSequences } from "./adapters/helpers.ts";
 import type { ProviderClient } from "./providers/client.ts";
 import { ContextManager } from "./context/manager.ts";
@@ -145,14 +145,10 @@ export class Gateway {
     const mtelClaude = model.provider === "mtel" && model.providerProtocol === "anthropic" && modelFamily(model.upstreamModel) === "claude";
     const localStops = mtelClaude ? stopSequences(builtBody.stop_sequences) ?? parsed.settings.stopSequences
       : mode === "converted" ? parsed.settings.stopSequences : undefined;
-    if (mtelClaude) {
-      delete builtBody.stop_sequences;
-      if (mode === "passthrough" && Array.isArray(builtBody.messages)) {
-        builtBody.messages = mergeAdjacentAnthropicTurns(builtBody.messages);
-      }
-    }
+    if (mtelClaude) delete builtBody.stop_sequences;
+    const historyBody = mtelClaude && mode === "passthrough" ? normalizeMtelClaudeHistory(builtBody) : builtBody;
     const metadataKey = `${model.provider}/${model.upstreamModel}`;
-    const upstreamBody = this.#metadataRejected.has(metadataKey) ? withoutMetadata(builtBody) : builtBody;
+    const upstreamBody = this.#metadataRejected.has(metadataKey) ? withoutMetadata(historyBody) : historyBody;
     // Safety nets only, each retried once and said so: an upstream that replays history (Meridian without a
     // resumable session) can reject tool_reference blocks, and one that bridges GPT over the Anthropic protocol
     // (Polycon's Codex OAuth transport) rejects metadata. Metadata is kept otherwise: it carries the session identity.

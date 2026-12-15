@@ -32,7 +32,10 @@ export function flattenToolReferences(body: Record<string, unknown>): Record<str
   return changed ? { ...body, messages } : body;
 }
 
-export function mergeAdjacentAnthropicTurns(messages: unknown[]): unknown[] {
+export function normalizeMtelClaudeHistory(body: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(body.messages)) return body;
+  const system = body.system;
+  if (system !== undefined && typeof system !== "string" && !Array.isArray(system)) return body;
   type Turn = { role: "user" | "assistant"; content: string | unknown[] };
   const isTurn = (value: unknown): value is Turn => {
     if (!value || typeof value !== "object") return false;
@@ -40,8 +43,13 @@ export function mergeAdjacentAnthropicTurns(messages: unknown[]): unknown[] {
     return (role === "user" || role === "assistant") && (typeof content === "string" || Array.isArray(content));
   };
   const blocks = (content: Turn["content"]) => typeof content === "string" ? [{ type: "text", text: content }] : content;
+  const inlineSystem: unknown[] = [];
   const merged: unknown[] = [];
-  for (const message of messages) {
+  for (const message of body.messages) {
+    if (message?.role === "system" && (typeof message.content === "string" || Array.isArray(message.content))) {
+      inlineSystem.push(...blocks(message.content));
+      continue;
+    }
     const previous = merged.at(-1);
     if (isTurn(previous) && isTurn(message) && previous.role === message.role) {
       merged[merged.length - 1] = { ...previous, content: [...blocks(previous.content), ...blocks(message.content)] };
@@ -49,7 +57,9 @@ export function mergeAdjacentAnthropicTurns(messages: unknown[]): unknown[] {
       merged.push(message);
     }
   }
-  return merged;
+  if (!inlineSystem.length) return { ...body, messages: merged };
+  const existingSystem = system === undefined ? [] : blocks(system);
+  return { ...body, system: [...existingSystem, ...inlineSystem], messages: merged };
 }
 
 function parseMessages(body: Record<string, unknown>): CanonicalMessage[] {
