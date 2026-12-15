@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, shell, Tray } from "electron";
+import { app, BrowserWindow, clipboard, dialog, Menu, MenuItem, nativeImage, shell, Tray } from "electron";
 import { spawn } from "node:child_process";
 import { constants, copyFileSync, openSync } from "node:fs";
 import { access } from "node:fs/promises";
@@ -162,6 +162,19 @@ async function checkForUpdates(interactive = false): Promise<void> {
   if (interactive || announcedVersion !== availableUpdate.version) { announcedVersion = availableUpdate.version; await offerUpdate(availableUpdate); }
 }
 
+function addApplicationUpdateMenu(): void {
+  if (process.platform !== "darwin") return;
+  const menu = Menu.getApplicationMenu();
+  const appMenu = menu?.items[0]?.submenu;
+  if (!menu || !appMenu) return;
+  appMenu.insert(1, new MenuItem({
+    label: "Check for Updates…",
+    enabled: app.isPackaged,
+    click: () => { void checkForUpdates(true); }
+  }));
+  Menu.setApplicationMenu(menu);
+}
+
 function refreshTray(): void {
   if (!tray) {
     const icon = nativeImage.createFromPath(trayIconPath); icon.setTemplateImage(true);
@@ -198,6 +211,7 @@ if (!app.requestSingleInstanceLock()) {
     if (running) { event.preventDefault(); void stop().then(() => app.quit()); }
   });
   void app.whenReady().then(async () => {
+    addApplicationUpdateMenu();
     await start();
     if (running) showWindow();
     // Development runs (npm run app:dev) have no installed bundle to replace.
