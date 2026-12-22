@@ -86,6 +86,10 @@ label.inline { display:inline-flex; align-items:center; gap:6px; margin:0; font-
     </div>
     <label><span>API key</span><div class="key"><input id="apiKey" type="password" placeholder="Paste your API key" autocomplete="off" spellcheck="false"><button id="reveal" type="button">Show</button></div></label>
     <div class="hint" id="keyHint"></div>
+    <div id="linkedSessionOption" hidden>
+      <label class="inline"><input id="splitLinkedSessionReminders" type="checkbox"> Split linked-session reminders</label>
+      <div class="hint">Try this if Claude Desktop side sessions return a 502 from MTEL. Sends the reminder and task as separate text blocks.</div>
+    </div>
     <div class="actions"><button id="removeKey">Remove key</button><span class="spacer"></span><button id="saveSettings" class="primary">Save</button></div>
   </section>
   <section class="card" id="gptCard" hidden>
@@ -171,6 +175,8 @@ label.inline { display:inline-flex; align-items:center; gap:6px; margin:0; font-
   function syncSettingsForm() {
     const p = settings.providers.find((x) => x.id === $("provider").value); if (!p) return;
     $("baseUrl").value = p.baseUrl; $("apiKey").value = "";
+    $("linkedSessionOption").hidden = p.id !== "mtel";
+    $("splitLinkedSessionReminders").checked = settings.splitLinkedSessionReminders === true;
     $("keyHint").textContent = p.hasApiKey
       ? `A key ending in ${p.apiKeyHint} is saved${settings.persisted ? "" : " for this run only"}. Leave the field empty to keep it.`
       : "No key saved for this provider.";
@@ -192,6 +198,7 @@ label.inline { display:inline-flex; align-items:center; gap:6px; margin:0; font-
   });
   $("saveSettings").addEventListener("click", async () => {
     const body = { provider: $("provider").value, baseUrl: $("baseUrl").value.trim() };
+    if (body.provider === "mtel") body.splitLinkedSessionReminders = $("splitLinkedSessionReminders").checked;
     const key = $("apiKey").value.trim(); if (key) body.apiKey = key;
     $("saveSettings").disabled = true;
     try { await api("/settings", { method: "PUT", body: JSON.stringify(body) }); toast("Connection settings saved"); await loadSettings(); loadModels().catch(() => {}); loadClaudeDesktop(); }

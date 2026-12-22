@@ -96,6 +96,7 @@ export async function startGateway(options: GatewayAppOptions = {}): Promise<Run
   } catch (error) { warn(`[routing-state] Could not restore: ${describe(error)}`); }
   const providers = new HttpProviderClient(config.providers);
   const gateway = new Gateway(models, sessions, routing, new AdapterRegistry([new AnthropicAdapter(), new OpenAIAdapter()]), providers, undefined, new JsonConsoleObserver(undefined, logs));
+  gateway.splitLinkedSessionReminders = userSettings.providers.mtel?.splitLinkedSessionReminders === true;
   const startedAt = new Date();
 
   async function refreshModels() {
@@ -108,6 +109,7 @@ export async function startGateway(options: GatewayAppOptions = {}): Promise<Run
   }
   function settingsStatus() {
     return { persisted: Boolean(userSettingsPath), defaultProvider: models.get(config.defaultModel).provider,
+      splitLinkedSessionReminders: gateway.splitLinkedSessionReminders,
       providers: config.providers.filter((provider) => !provider.embedded).map((provider) => ({ id: provider.id, baseUrl: provider.baseUrl, hasApiKey: Boolean(provider.apiKey), apiKeyHint: apiKeyHint(provider.apiKey) })) };
   }
   async function updateSettings(body: Record<string, unknown>) {
@@ -127,10 +129,15 @@ export async function startGateway(options: GatewayAppOptions = {}): Promise<Run
       if (typeof body.apiKey !== "string") throw new GatewayError("INVALID_REQUEST", "apiKey must be a string", 400);
       override.apiKey = body.apiKey.trim();
     }
-    if (override.baseUrl === undefined && override.apiKey === undefined) throw new GatewayError("INVALID_REQUEST", "Settings update requires apiKey or baseUrl", 400);
+    const split = body.splitLinkedSessionReminders;
+    if (split !== undefined && (providerId !== "mtel" || typeof split !== "boolean")) {
+      throw new GatewayError("INVALID_REQUEST", "splitLinkedSessionReminders requires a boolean for MTEL", 400);
+    }
+    if (override.baseUrl === undefined && override.apiKey === undefined && split === undefined) throw new GatewayError("INVALID_REQUEST", "No connection settings supplied", 400);
     const previous: ProviderOverride = { baseUrl: current.baseUrl, apiKey: current.apiKey ?? "" };
     providers.configure(config.updateProvider(providerId, override));
     const stored = { ...userSettings.providers[providerId] };
+    if (split !== undefined) stored.splitLinkedSessionReminders = split;
     if (override.baseUrl !== undefined) stored.baseUrl = override.baseUrl;
     if (override.apiKey !== undefined) { if (override.apiKey) stored.apiKey = override.apiKey; else delete stored.apiKey; }
     const next: UserSettings = { providers: { ...userSettings.providers, [providerId]: stored } };
@@ -139,6 +146,7 @@ export async function startGateway(options: GatewayAppOptions = {}): Promise<Run
       catch (error) { providers.configure(config.updateProvider(providerId, previous)); throw error; }
     }
     userSettings = next;
+    if (split !== undefined) gateway.splitLinkedSessionReminders = split;
     logs.push("info", `[settings] ${providerId} → ${current.baseUrl} ${current.apiKey ? `(key ${apiKeyHint(current.apiKey)})` : "(no key)"}`);
     try { await refreshModels(); } catch (error) { warn(`[model-catalog] Refresh after settings change failed: ${describe(error)}`); }
     return settingsStatus();

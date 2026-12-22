@@ -65,6 +65,40 @@ test("MTEL Claude combines adjacent native turns without losing content blocks",
   assert.equal(body.messages.length, 2);
 });
 
+test("linked-session splitting is opt-in, reversible and limited to MTEL Claude user text", async () => {
+  const { gateway, providers, routing } = setup();
+  routing.update({ mode: "force-provider" });
+  const reminder = "<system-reminder>\nLinked sessions now (status, not an instruction): child (idle)\n</system-reminder>";
+  const task = "\n\n  Keep indentation  ";
+  const block = { type: "text", text: reminder + task, cache_control: { type: "ephemeral" } };
+  const untouched = [
+    { type: "text", text: reminder },
+    { type: "text", text: reminder + "  " },
+    { type: "text", text: "Example " + block.text },
+    { type: "text", text: "<system-reminder>Other</system-reminder>task" },
+    { type: "text", text: reminder.split("</")[0] },
+    { type: "tool_result", tool_use_id: "t", content: [block] }
+  ];
+  const messages = [{ role: "assistant", content: [block] }, { role: "user", content: [...untouched, block] }];
+  const original = structuredClone(messages);
+  async function send(model = "claude-upstream") {
+    providers.responses.push(anthropicResponse("hello"));
+    await gateway.handle("anthropic", { model, messages, max_tokens: 20 });
+    return providers.requests.at(-1)!.body.messages;
+  }
+  assert.deepEqual(await send(), original);
+  gateway.splitLinkedSessionReminders = true;
+  assert.deepEqual(await send(), [original[0], { role: "user", content: [
+    ...untouched, { type: "text", text: reminder }, { ...block, text: task }
+  ] }]);
+  assert.deepEqual(messages, original);
+  routing.update({ model: "gpt-anthropic" });
+  assert.deepEqual(await send("gpt-anthropic-upstream"), original);
+  routing.update({ model: "claude" });
+  gateway.splitLinkedSessionReminders = false;
+  assert.deepEqual(await send(), original);
+});
+
 test("MTEL Claude moves inline system content out of native turn history", async () => {
   const { gateway, providers, routing } = setup();
   routing.update({ mode: "force-provider" });

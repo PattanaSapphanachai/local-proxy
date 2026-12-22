@@ -96,6 +96,7 @@ class StreamAccumulator {
 }
 
 export class Gateway {
+  splitLinkedSessionReminders = false;
   // Upstream models (provider/upstreamModel) that rejected the metadata field; later requests to them leave it out.
   readonly #metadataRejected = new Set<string>();
   constructor(private models: ModelRegistry, private sessions: SessionService, private routing: RoutingService, private adapters: AdapterRegistry, private providers: ProviderClient,
@@ -146,7 +147,7 @@ export class Gateway {
     const localStops = mtelClaude ? stopSequences(builtBody.stop_sequences) ?? parsed.settings.stopSequences
       : mode === "converted" ? parsed.settings.stopSequences : undefined;
     if (mtelClaude) delete builtBody.stop_sequences;
-    const historyBody = mtelClaude && mode === "passthrough" ? normalizeMtelClaudeHistory(builtBody) : builtBody;
+    const historyBody = mtelClaude && mode === "passthrough" ? normalizeMtelClaudeHistory(builtBody, this.splitLinkedSessionReminders) : builtBody;
     const metadataKey = `${model.provider}/${model.upstreamModel}`;
     const upstreamBody = this.#metadataRejected.has(metadataKey) ? withoutMetadata(historyBody) : historyBody;
     // Safety nets only, each retried once and said so: an upstream that replays history (Meridian without a

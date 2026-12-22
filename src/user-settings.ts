@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 // Per-user, per-machine settings entered through the control UI. Never shipped inside the app bundle.
-export interface ProviderUserSettings { apiKey?: string; baseUrl?: string }
+export interface ProviderUserSettings { apiKey?: string; baseUrl?: string; splitLinkedSessionReminders?: boolean }
 export interface UserSettings { providers: Record<string, ProviderUserSettings> }
 
 export async function loadUserSettings(path: string): Promise<UserSettings> {

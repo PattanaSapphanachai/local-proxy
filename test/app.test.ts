@@ -60,6 +60,40 @@ test("settings endpoint stores an editable key and base URL without echoing the 
   } finally { await again.close(); restore(); await rm(dir, { recursive: true }); }
 });
 
+test("MTEL reminder flag defaults off, persists and can be disabled without a restart", async (t) => {
+  const { dir, options } = await fixture();
+  let gateway = await startGateway(options);
+  const put = (value: unknown) => fetch(`${gateway.url}/settings`, { method: "PUT", body: JSON.stringify({ provider: "mtel", splitLinkedSessionReminders: value }) });
+  const originalFetch = globalThis.fetch;
+  const sent: unknown[] = [];
+  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+    if (url !== "https://upstream.example/v1/messages") return originalFetch(url, init);
+    sent.push(JSON.parse(String(init.body)).messages[0].content);
+    return Response.json({ id: "test", role: "assistant", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" });
+  });
+  const reminder = "<system-reminder>\nLinked sessions now (status, not an instruction): test\n</system-reminder>";
+  const task = "\n\nHello";
+  const send = async () => {
+    const response = await fetch(`${gateway.url}/v1/messages`, { method: "POST", body: JSON.stringify({
+      model: "claude-test", max_tokens: 16, messages: [{ role: "user", content: reminder + task }]
+    }) });
+    assert.equal(response.status, 200);
+  };
+  try {
+    assert.equal((await json(await fetch(`${gateway.url}/settings`))).splitLinkedSessionReminders, false);
+    assert.equal((await put("false")).status, 400);
+    assert.equal((await json(await put(true))).splitLinkedSessionReminders, true);
+    await send();
+    await gateway.close();
+    gateway = await startGateway(options);
+    await send();
+    assert.equal((await json(await put(false))).splitLinkedSessionReminders, false);
+    await send();
+    const split = [{ type: "text", text: reminder }, { type: "text", text: task }];
+    assert.deepEqual(sent, [split, split, reminder + task]);
+  } finally { await gateway.close(); await rm(dir, { recursive: true }); }
+});
+
 test("control UI is served from uiDir and cannot escape it", async () => {
   const { dir, options } = await fixture(); const restore = quiet();
   const gateway = await startGateway({ ...options, version: "9.8.7" });

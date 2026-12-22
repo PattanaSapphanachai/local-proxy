@@ -32,7 +32,22 @@ export function flattenToolReferences(body: Record<string, unknown>): Record<str
   return changed ? { ...body, messages } : body;
 }
 
-export function normalizeMtelClaudeHistory(body: Record<string, unknown>): Record<string, unknown> {
+// MTEL can return 502 when a Claude Desktop linked-session reminder shares a block with the task.
+function splitLinkedReminder(block: unknown): unknown[] {
+  if (!block || typeof block !== "object" || !("type" in block) || block.type !== "text"
+    || !("text" in block) || typeof block.text !== "string") return [block];
+  const text = block.text;
+  if (!/^\s*<system-reminder>\s*Linked sessions now \(status, not an instruction\):/.test(text)) return [block];
+  const close = "</system-reminder>";
+  const end = text.indexOf(close);
+  if (end < 0) return [block];
+  const task = text.slice(end + close.length);
+  if (!task.trim() || task.trimStart().startsWith("<system-reminder>")) return [block];
+  // Keep the original cache breakpoint only at the end of the task.
+  return [{ type: "text", text: text.slice(0, end + close.length) }, { ...block, text: task }];
+}
+
+export function normalizeMtelClaudeHistory(body: Record<string, unknown>, splitLinkedSessionReminders = false): Record<string, unknown> {
   if (!Array.isArray(body.messages)) return body;
   const system = body.system;
   if (system !== undefined && typeof system !== "string" && !Array.isArray(system)) return body;
@@ -45,10 +60,15 @@ export function normalizeMtelClaudeHistory(body: Record<string, unknown>): Recor
   const blocks = (content: Turn["content"]) => typeof content === "string" ? [{ type: "text", text: content }] : content;
   const inlineSystem: unknown[] = [];
   const merged: unknown[] = [];
-  for (const message of body.messages) {
+  for (let message of body.messages) {
     if (message?.role === "system" && (typeof message.content === "string" || Array.isArray(message.content))) {
       inlineSystem.push(...blocks(message.content));
       continue;
+    }
+    if (splitLinkedSessionReminders && isTurn(message) && message.role === "user") {
+      const original = blocks(message.content);
+      const content = original.flatMap(splitLinkedReminder);
+      if (content.length !== original.length) message = { ...message, content };
     }
     const previous = merged.at(-1);
     if (isTurn(previous) && isTurn(message) && previous.role === message.role) {
